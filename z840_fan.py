@@ -5,7 +5,8 @@ Talks to the NPCD379H hardware monitor through /dev/port, using the register map
 z840-map.json. Run as root on the Z840 host.
 
   z840_fan.py status                    temps, RPM, current PWM (read-only)
-  z840_fan.py set Rear 40               one channel to 40 %
+  z840_fan.py set Mem3 40               one channel to 40 %
+  z840_fan.py set Rear1 50              a chassis channel (Rear1, Rear2, Front): raises its minimum
   z840_fan.py set all 30                every channel to 30 %
   z840_fan.py curve                     4-point CPU-temp curve; restores the BIOS on exit/SIGTERM
   z840_fan.py restore                   hand fan control back to the BIOS
@@ -88,11 +89,102 @@ class Hwm:
         self._locked(go)
 
 
+class Nct7491:
+    """The NCT7491 fan controller that runs the rear and front chassis fans. It sits on an SMBus
+    behind the EC, which proxies transactions through page 0 of the same window (0xE5-0xF0).
+    Protocol from github.com/kiwimato/hpz-ecfan. The BIOS also polls through this mailbox, so every
+    read is taken twice and must agree, and every write is read back."""
+    MB_ADDR, MB_RX, MB_TX, MB_DATA, MB_REG, MB_GO = 0xE5, 0xE6, 0xE7, 0xE8, 0xE9, 0xF0
+    WRITABLE = (0x64, 0x65, 0x66)          # PWM1-3 minimum duty: the only registers we ever write
+    ECFAN_LOCK = "/var/lock/ecmbox"        # the lock hpz-ecfan uses, taken too so both tools can coexist
+
+    def __init__(self, hwm, addr=0x2E):
+        self.hwm, self.addr = hwm, addr
+        try:
+            self.ecfan = open(self.ECFAN_LOCK, "a")
+        except OSError:
+            self.ecfan = None
+
+    def _wait(self):
+        h = self.hwm
+        for _ in range(250):
+            if not h._in(h.base + self.MB_GO) & 1:
+                return
+            time.sleep(0.001)
+        raise OSError("EC SMBus mailbox stayed busy")
+
+    def _xfer(self, reg, value=None):
+        h = self.hwm
+
+        def go():
+            prev = h._in(h.page_port) & 0x0F
+            h._out(h.page_port, 0x00)
+            try:
+                self._wait()
+                h._out(h.base + self.MB_ADDR, self.addr)
+                if value is None:
+                    h._out(h.base + self.MB_DATA, reg)
+                    h._out(h.base + self.MB_TX, 1)
+                    h._out(h.base + self.MB_RX, 1)
+                else:
+                    h._out(h.base + self.MB_DATA, value)
+                    h._out(h.base + self.MB_REG, reg)
+                    h._out(h.base + self.MB_TX, 2)
+                    h._out(h.base + self.MB_RX, 0)
+                h._out(h.base + self.MB_GO, 1)
+                self._wait()
+                return h._in(h.base + self.MB_DATA) if value is None else None
+            finally:
+                h._out(h.page_port, prev)
+
+        if self.ecfan:
+            fcntl.flock(self.ecfan, fcntl.LOCK_EX)
+        try:
+            return h._locked(go)
+        finally:
+            if self.ecfan:
+                fcntl.flock(self.ecfan, fcntl.LOCK_UN)
+
+    def read(self, reg):
+        for _ in range(3):
+            a, b = self._xfer(reg), self._xfer(reg)
+            if a == b:
+                return a
+        raise OSError(f"NCT7491 register 0x{reg:02X}: reads disagree")
+
+    def write(self, reg, value):
+        if reg not in self.WRITABLE:
+            raise ValueError(f"refusing to write NCT7491 register 0x{reg:02X}")
+        for _ in range(3):
+            self._xfer(reg, value & 0xFF)
+            if self.read(reg) == value & 0xFF:
+                return
+        raise OSError(f"NCT7491 register 0x{reg:02X}: write of 0x{value:02X} did not stick")
+
+    def rpm(self, reg):
+        cnt = self.read(reg) | (self.read(reg + 1) << 8)     # low byte first: it latches the high byte
+        return None if cnt in (0, 0xFFFF) else 4680000 // cnt
+
+    def check(self):
+        """None if the chip is there and running its automatic curves, else the reason it is not usable."""
+        try:
+            vendor, device, cfg1 = self.read(0x3E), self.read(0x1D), self.read(0x40)
+        except OSError as e:
+            return str(e)
+        if (vendor, device) != (0x1A, 0x91):
+            return f"no NCT7491 at SMBus 0x{self.addr:02X} (id 0x{vendor:02X}/0x{device:02X})"
+        if cfg1 & 0x02:
+            return "NCT7491 is locked (Config1 LOCK bit), its limits cannot be changed"
+        if not cfg1 & 0x01:
+            return "NCT7491 is not running its fan curves (Config1 START bit clear)"
+        return None
+
+
 # ---------------------------------------------------------------- controller
 class FanControl:
     def __init__(self, cfg, hwm, state_dir=STATE_DIR):
         self.cfg, self.hwm = cfg, hwm
-        self.channels = [c for c in cfg["channels"] if c.get("pwmOffset") is not None]
+        self.main = [c for c in cfg["channels"] if c.get("pwmOffset") is not None]
         self.tachs = [c for c in cfg["channels"] if c.get("rpmOffset") is not None]
         self.temps = [t for t in cfg["temperatures"] if t.get("offset") is not None]
         self.coupling = cfg.get("coupling") or {}
@@ -101,6 +193,44 @@ class FanControl:
         self.snapshot_path = os.path.join(state_dir, "bios-snapshot.json")
         self.state_dir = state_dir
         self.effective = 0.0
+        self.nct, self.cchannels, self.nct_note = None, [], None
+        cc = cfg.get("chassisController") or {}
+        if cc.get("channels"):
+            self._init_chassis(cc)
+        self.channels = self.main + self.cchannels   # everything this service can drive
+
+    def _init_chassis(self, cc):
+        """Chassis fans on the NCT7491. Control only raises the chip's minimum duty (PWMmin), so its own
+        curve and THERM limits stay active. 5 % = the BIOS floor, 100 % = the chip's own maximum duty."""
+        nct = Nct7491(self.hwm, hx(cc.get("address", "0x2E")))
+        why = nct.check()
+        if why:
+            self.nct_note = why
+            return
+        if not cc.get("writesEnabled"):
+            self.nct, self.nct_note = nct, "chassis control is disabled in the map"
+            return
+        bios = self._load_snapshot().get("chassis") or {}
+        chans = []
+        try:
+            for m in cc["channels"]:
+                c = dict(m, bus="nct7491")
+                floor = bios.get(c["name"])
+                if floor is None:
+                    floor = nct.read(hx(c["minReg"]))
+                top = nct.read(hx(c["maxReg"]))
+                if not 0 < floor < top:
+                    raise OSError(f"{c['name']}: unexpected floor 0x{floor:02X} / max 0x{top:02X}")
+                c["biosByte"], c["minByte"], c["maxByte"] = floor, floor, top
+                chans.append(c)
+        except OSError as e:
+            self.nct_note = f"chassis control off: {e}"
+            return
+        self.nct, self.cchannels = nct, chans
+
+    @staticmethod
+    def is_nct(c):
+        return c.get("bus") == "nct7491"
 
     # reads
     def temp_c(self, t):
@@ -115,7 +245,19 @@ class FanControl:
         return 0 if v <= 0 or v >= 0xFFFF or v > 12000 else v
 
     def pwm_byte(self, c):
+        if self.is_nct(c):
+            return self.nct.read(hx(c["minReg"]))
         return self.hwm.read(int(c["pwmPage"]), hx(c["pwmOffset"]))
+
+    def chassis_duty(self, c):
+        """The duty the NCT7491 is actually putting out (its curve or our floor, whichever is higher), %."""
+        return round(self.nct.read(hx(c["dutyReg"])) * 100 / 255)
+
+    def chassis_rpm(self, f):
+        """rpm of one chassis fan straight from the NCT7491 tach, when the BIOS WMI sensors are missing."""
+        if not self.nct or f.get("tachReg") is None:
+            return None
+        return self.nct.rpm(hx(f["tachReg"]))
 
     # scaling (same as the Z440 app)
     @staticmethod
@@ -140,13 +282,30 @@ class FanControl:
             sys.exit('Writes are disabled in the map. Confirm every register with z840_probe.py, '
                      'then set "writesEnabled": true.')
 
+    def _load_snapshot(self):
+        try:
+            with open(self.snapshot_path) as f:
+                return json.load(f)
+        except (FileNotFoundError, ValueError):
+            return {}
+
     def save_snapshot(self):
-        if os.path.exists(self.snapshot_path):
-            return  # keep the first (true BIOS) snapshot
-        snap = {"time": datetime.now().isoformat(), "coupling": None,
-                "pwm": {c["name"]: self.pwm_byte(c) for c in self.channels}}
-        if self.coupling.get("offset") is not None:
-            snap["coupling"] = self.hwm.read(int(self.coupling["page"]), hx(self.coupling["offset"]))
+        """Record the BIOS values once, before the first write. Parts already recorded are never
+        overwritten (a restart after a crash must not record our own values as the BIOS ones)."""
+        snap, changed = self._load_snapshot(), False
+        if "pwm" not in snap:
+            snap.update(time=datetime.now().isoformat(), coupling=None,
+                        pwm={c["name"]: self.pwm_byte(c) for c in self.main})
+            # also by register, so renaming a channel in the map never loses its BIOS value
+            snap["regs"] = {self._reg_key(c): snap["pwm"][c["name"]] for c in self.main}
+            if self.coupling.get("offset") is not None:
+                snap["coupling"] = self.hwm.read(int(self.coupling["page"]), hx(self.coupling["offset"]))
+            changed = True
+        if self.cchannels and "chassis" not in snap:
+            snap["chassis"] = {c["name"]: c["biosByte"] for c in self.cchannels}
+            changed = True
+        if not changed:
+            return
         os.makedirs(self.state_dir, exist_ok=True)
         tmp = self.snapshot_path + ".tmp"
         with open(tmp, "w") as f:
@@ -154,44 +313,56 @@ class FanControl:
         os.replace(tmp, self.snapshot_path)
         print(f"Saved BIOS state to {self.snapshot_path}")
 
-    def _flush(self, writes):
-        for page, pairs in writes.items():
-            self.hwm.write_batch(page, pairs)
-
-    def set_channels(self, targets, pct):
+    def _write(self, pairs):
+        """pairs: [(channel, byte)]. Chip channels go in one unlock/commit bracket per page;
+        chassis channels are written one by one through the mailbox and read back."""
         writes = {}
-        if self.coupling.get("offset") is not None:
+        if self.coupling.get("offset") is not None and any(not self.is_nct(c) for c, _ in pairs):
             writes.setdefault(int(self.coupling["page"]), []).append(
                 (hx(self.coupling["offset"]), hx(self.coupling["unlinkedValue"])))
-        for c in targets:
-            writes.setdefault(int(c["pwmPage"]), []).append((hx(c["pwmOffset"]), self.to_byte(c, pct)))
-        self._flush(writes)
+        for c, b in pairs:
+            if not self.is_nct(c):
+                writes.setdefault(int(c["pwmPage"]), []).append((hx(c["pwmOffset"]), int(b)))
+        for page, items in writes.items():
+            self.hwm.write_batch(page, items)
+        for c, b in pairs:
+            if self.is_nct(c):
+                self.nct.write(hx(c["minReg"]), min(c["maxByte"], max(c["biosByte"], int(b))))
+
+    def set_channels(self, targets, pct):
+        self._write([(c, self.to_byte(c, pct)) for c in targets])
 
     def set_bytes(self, targets):
         """targets: {channel name: PWM byte}"""
-        writes = {}
-        if self.coupling.get("offset") is not None:
-            writes.setdefault(int(self.coupling["page"]), []).append(
-                (hx(self.coupling["offset"]), hx(self.coupling["unlinkedValue"])))
-        for c in self.channels:
-            if c["name"] in targets:
-                writes.setdefault(int(c["pwmPage"]), []).append((hx(c["pwmOffset"]), int(targets[c["name"]])))
-        self._flush(writes)
+        self._write([(c, targets[c["name"]]) for c in self.channels if c["name"] in targets])
+
+    @staticmethod
+    def _reg_key(c):
+        return f"{int(c['pwmPage'])}:0x{hx(c['pwmOffset']):02X}"
 
     def restore(self):
-        snap = None
-        if os.path.exists(self.snapshot_path):
-            with open(self.snapshot_path) as f:
-                snap = json.load(f)
-        writes = {}
-        for c in self.channels:
-            b = (snap or {}).get("pwm", {}).get(c["name"])
+        snap = self._load_snapshot()
+        writes, missing = {}, []
+        for c in self.main:
+            b = snap.get("regs", {}).get(self._reg_key(c), snap.get("pwm", {}).get(c["name"]))
             if b is not None:
                 writes.setdefault(int(c["pwmPage"]), []).append((hx(c["pwmOffset"]), int(b)))
+            elif snap:
+                missing.append(c["name"])
+        if missing:
+            print(f"No BIOS value saved for {', '.join(missing)}; left as is (a reboot resets them).", file=sys.stderr)
         if self.coupling.get("offset") is not None:  # coupling last
             writes.setdefault(int(self.coupling["page"]), []).append(
                 (hx(self.coupling["offset"]), hx(self.coupling["biosValue"])))
-        self._flush(writes)
+        for page, items in writes.items():
+            self.hwm.write_batch(page, items)
+        try:
+            for c in self.cchannels:
+                b = snap.get("chassis", {}).get(c["name"], c["biosByte"])
+                if self.pwm_byte(c) != b:
+                    self.nct.write(hx(c["minReg"]), int(b))
+        except OSError as e:
+            print(f"Could not restore the chassis fans' BIOS floor ({e}); a reboot resets them.", file=sys.stderr)
         print("Fan control handed back to BIOS.")
 
     # curve
@@ -259,11 +430,22 @@ class FanControl:
                 line += f"   PWM 0x{b:02X} ({self.to_percent(c, b):3}%)"
             print(line)
         wmi = self.wmi.read()
+        by_name = {c["name"]: c for c in self.cchannels}
         for f in self.chassis:
-            rpm = wmi.get(f["wmiLabel"])
-            print(f"{f['name']:<10} {'-' if rpm is None else rpm:>5} rpm   BIOS-controlled, read-only")
-        if self.chassis and not wmi:
-            print("(chassis fans need the hp_wmi_sensors driver: modprobe hp_wmi_sensors)")
+            rpm = wmi.get(f["wmiLabel"]) if wmi else self.chassis_rpm(f)
+            line = f"{f['name']:<10} {'-' if rpm is None else rpm:>5} rpm"
+            c = by_name.get(f.get("channel"))
+            if c:
+                b = self.pwm_byte(c)
+                line += (f"   duty {self.chassis_duty(c):3}%, floor 0x{b:02X} ({self.to_percent(c, b):3}%)"
+                         f"  [NCT7491 {c['name']}]")
+            else:
+                line += "   BIOS-controlled, read-only"
+            print(line)
+        if self.chassis and not self.cchannels:
+            print(f"(chassis control unavailable: {self.nct_note or 'not configured'})")
+        if self.chassis and not wmi and not self.nct:
+            print("(chassis fan rpm needs the hp_wmi_sensors driver: modprobe hp_wmi_sensors)")
         cands = self.cfg.get("pwmCandidates") or []
         if cands and not self.channels:
             page = int(self.cfg.get("pwmCandidatePage", 1))
@@ -474,7 +656,12 @@ class Daemon:
         gpu = self._read_gpu()
         if gpu:
             self._log(f"GPU: {gpu['name']} (monitor only; its fan is controlled by the card)")
-        if fc.chassis and not fc.wmi.read():
+        if fc.cchannels:
+            self._log("Chassis fans: NCT7491 found; " + ", ".join(
+                f"{c['name']} floor 0x{c['biosByte']:02X}-0x{c['maxByte']:02X}" for c in fc.cchannels))
+        elif fc.chassis and fc.nct_note:
+            self._log(f"Chassis fans monitor-only: {fc.nct_note}")
+        if fc.chassis and not fc.nct and not fc.wmi.read():
             self._log("Chassis fans hidden: the hp_wmi_sensors driver is not loaded (modprobe hp_wmi_sensors)")
 
     def _read_gpu(self):
@@ -562,7 +749,14 @@ class Daemon:
             return
         if self.applied is None:
             fc.save_snapshot()
-        current = {c["name"]: fc.pwm_byte(c) for c in fc.channels}
+        current = {}
+        for c in fc.channels:
+            try:
+                current[c["name"]] = fc.pwm_byte(c)
+            except OSError:
+                if not fc.is_nct(c):
+                    raise
+                current[c["name"]] = None   # mailbox hiccup: rewrite it; the chip fans are written first anyway
         drift = [n for n, b in targets.items() if current.get(n) != b]
         if targets != self.applied or drift:
             if targets == self.applied:
@@ -616,7 +810,7 @@ class Daemon:
         # rpm: the BIOS WMI sensors when available (no dropout after a PWM change), else the chip's tach
         wmi = fc.wmi.read()
         fans = []
-        for c in fc.channels:
+        for c in fc.main:
             n, b = c["name"], fc.pwm_byte(c)
             w = wmi.get(c.get("wmiLabel"))
             if w is not None:
@@ -629,13 +823,34 @@ class Daemon:
                     self.last_rpm[n] = raw
                 rpm = self.last_rpm.get(n, 0) if settling else raw
             fans.append({"name": n, "rpm": rpm, "settling": settling, "byte": b, "percent": fc.to_percent(c, b)})
-        chassis = [{"name": f["name"], "label": f["wmiLabel"], "rpm": wmi.get(f["wmiLabel"])}
-                   for f in fc.chassis] if wmi else []
+        # chassis fans: rpm from the BIOS WMI sensors, else the NCT7491 tachs; duty and floor from the NCT7491
+        cchan = []
+        for c in fc.cchannels:
+            try:
+                b = fc.pwm_byte(c)
+                cchan.append({"name": c["name"], "fans": c.get("fans", []), "byte": b, "biosByte": c["biosByte"],
+                              "percent": fc.to_percent(c, b), "duty": fc.chassis_duty(c)})
+            except OSError:
+                cchan.append({"name": c["name"], "fans": c.get("fans", []), "byte": None, "biosByte": c["biosByte"],
+                              "percent": None, "duty": None})
+        chassis = []
+        if wmi or fc.nct:
+            for f in fc.chassis:
+                rpm = wmi.get(f["wmiLabel"]) if wmi else None
+                if not wmi:
+                    try:
+                        rpm = fc.chassis_rpm(f)
+                    except OSError:
+                        rpm = None
+                chassis.append({"name": f["name"], "label": f["wmiLabel"], "rpm": rpm,
+                                "channel": f.get("channel") if fc.cchannels else None})
         gpu = self._read_gpu()
         with self.lock:
             self.status = {"time": datetime.now().isoformat(timespec="seconds"), "temps": temps, "cpuMax": cpu,
                            "effectiveTemp": fc.effective, "targetPercent": self.target_pct, "panic": self.panic,
                            "biosControl": self.applied is None, "fans": fans, "chassisFans": chassis,
+                           "chassisChannels": cchan, "chassisControl": bool(fc.cchannels),
+                           "chassisNote": fc.nct_note,
                            "rpmSource": "bios-wmi" if wmi else "chip", "gpu": gpu}
 
     def run(self, bind, port, html_path, password=None):
@@ -717,12 +932,15 @@ class Daemon:
         for u in self.urls:
             self._log(f"Dashboard on {u}" + (" (password protected)" if password else ""))
         poll = float(self.fc.cfg["curve"].get("pollSeconds", 2))
+        last_err, last_err_t = None, 0.0
         try:
             while True:
                 try:
                     self.tick()
                 except OSError as e:
-                    self._log(f"Hardware read/write error: {e}")
+                    if str(e) != last_err or time.time() - last_err_t > 60:   # don't flood the log
+                        self._log(f"Hardware read/write error: {e}")
+                        last_err, last_err_t = str(e), time.time()
                 self.wake.wait(poll)
                 self.wake.clear()
         finally:

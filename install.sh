@@ -81,9 +81,9 @@ esac
 # Read-only. Without it the dashboard falls back to the chip tachs and hides the chassis fans.
 if modinfo hp_wmi_sensors >/dev/null 2>&1; then
   echo hp_wmi_sensors > /etc/modules-load.d/z840-fan.conf
-  modprobe hp_wmi_sensors 2>/dev/null || echo "  note: could not load hp_wmi_sensors; chassis fans will not be shown" >&2
+  modprobe hp_wmi_sensors 2>/dev/null || echo "  note: could not load hp_wmi_sensors; rpm will come from the fan chips instead" >&2
 else
-  echo "  note: this kernel has no hp_wmi_sensors driver (Linux 6.5+); chassis fans will not be shown" >&2
+  echo "  note: this kernel has no hp_wmi_sensors driver (Linux 6.5+); rpm will come from the fan chips instead" >&2
 fi
 
 systemctl daemon-reload

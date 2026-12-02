@@ -1,6 +1,6 @@
 # Z840 hardware-monitor register map
 
-These notes describe how the HP Z840 (board ID 2129) exposes fan control. Everything here was measured on one dual-CPU Z840 with the read-only probe (`tools/z840_probe.py`) and the raise-only `identify` command. The values are stored in [`z840-map.json`](../z840-map.json).
+These notes describe how the HP Z840 (board ID 2129) exposes fan control. Everything here was measured on one dual-CPU Z840 with the read-only probe (`tools/z840_probe.py`) and the raise-only `identify` command. The chassis fan controller was found by [hpz-ecfan](https://github.com/kiwimato/hpz-ecfan) and checked on the same machine. The values are stored in [`z840-map.json`](../z840-map.json).
 
 ## The chip
 
@@ -85,15 +85,68 @@ HP's BIOS publishes its sensors through WMI (GUID `8F1F6435-9F42-42C8-BADC-0E942
 |---|---|---|
 | CPU0 Fan, CPU1 Fan | ~600 | NPCD379H; controlled here |
 | Memory Fan0 to Fan3 | 710–800 | NPCD379H; controlled here |
-| Rear Chassis Fan0, Fan1 | ~920, ~1,090 | **not on the NPCD379H** |
-| Front Chassis Fan0, Fan1 | ~650, ~645 | **not on the NPCD379H** |
+| Rear Chassis Fan0, Fan1 | ~920, ~1,090 | NCT7491 behind the EC (below) |
+| Front Chassis Fan0, Fan1 | ~650, ~645 | NCT7491 behind the EC (below) |
 
-The four chassis fans:
-- **Not on the chip:** a read-only search of all 16 pages of the chip's register window found none of their rpm values. Page 0 `0x6C`/`0x6E`, the remaining tach slots, read 0.
-- **Not driven by our registers:** pulsing each of the six PWM registers left all four unchanged.
-- **Conclusion:** they are run by another controller, so this tool only shows their rpm.
+None of the four chassis fans' rpm values appears in any of the 16 pages of the NPCD379H window, and none of its six PWM registers moves them. They are on a second chip.
 
 The sensor readings are cached by the driver, so a full read takes under 1 ms. They don't drop to 0 after a PWM change (see the tach quirk below), so the daemon prefers them over the chip's tachs when the driver is loaded.
+
+## The chassis fans: NCT7491 behind the EC's SMBus mailbox
+
+The rear and front chassis fans are driven by a Nuvoton **NCT7491** fan controller at SMBus address `0x2E`. The host can't reach that SMBus directly. The EC proxies transactions through **page 0** of the same `0x800` window:
+
+| Page 0 offset | Use |
+|---|---|
+| `0xE5` | 7-bit device address (`0x2E`) |
+| `0xE6` | Bytes to receive: 1 for a read, 0 for a write |
+| `0xE7` | Bytes to send: 1 for a read (the register), 2 for a write (register and value) |
+| `0xE8` | Read: the register, replaced by the result. Write: the value |
+| `0xE9` | Write: the register |
+| `0xF0` | Bit 0: write 1 to start; the EC clears it when the transaction is done |
+
+**Read:** wait for `0xF0` bit 0 to clear, then set `E5`=`0x2E`, `E8`=register, `E7`=1, `E6`=1, `F0`=1. Wait for `F0` bit 0 to clear again and read `E8`.
+**Write:** set `E5`=`0x2E`, `E8`=value, `E9`=register, `E7`=2, `E6`=0, `F0`=1, then wait.
+
+There is no error flag: a missing device just leaves `E8` unchanged. No write-enable bracket is needed; the `0x04` bit is only for the NPCD379H's own registers. The BIOS uses this mailbox too (it was found holding a read of `0x2E` before any tool touched it), so reads are taken twice and must agree, and writes are read back. It is fast: the whole `status` command, Python start-up and about 30 mailbox reads included, takes about 0.15 s.
+
+### NCT7491 registers used
+
+| Register | Meaning | Z840 BIOS value |
+|---|---|---|
+| `0x3E` / `0x1D` | Vendor / device ID | `0x1A` / `0x91` |
+| `0x40` | Config1. Bit 0 START (curves running), bit 1 LOCK (read-only until power cycle). **Never written.** | `0x85` |
+| `0x28`/`0x29` … `0x2E`/`0x2F` | Tach 1–4, 16-bit, low byte first. rpm = 4,680,000 ÷ count | |
+| `0x30`–`0x32` | PWM1–3 current duty (read-only here) | `0x4C`, `0x59`, `0x33` at idle |
+| `0x38`–`0x3A` | PWM1–3 maximum duty | `0xD8`, `0xD8`, `0xCC` (85 %, 85 %, 80 %) |
+| `0x64`–`0x66` | PWM1–3 **minimum duty**: the only registers written | `0x4C`, `0x59`, `0x33` (30 %, 35 %, 20 %) |
+| `0x67`–`0x69` | Tmin: start of the ramp for remote1, local, remote2 | 47, 40, 28 °C |
+| `0x5F`–`0x61` | Trange (high nibble) | `0xEC`, `0xDC`, `0x8C` |
+| `0x6A`–`0x6C` | THERM limits: full speed above these | 100, 100, 50 °C |
+| `0x8A`, `0x8D`, `0x90` | Which temperatures drive PWM1–3 (bit 0 local, 1 remote1, 2 remote2, 3–6 PECI) | `0x07`, `0x07`, `0x05` |
+| `0x25`–`0x27` | Temperatures remote1, local, remote2 (two's complement, Config5 `0x7C` bit 0 set) | 44, 38, 24 °C at idle |
+
+Wiring on the Z840:
+
+| Fans | PWM | Tach |
+|---|---|---|
+| Rear Chassis Fan0 | PWM1 | tach1 (`0x28`) |
+| Rear Chassis Fan1 | PWM2 | tach2 (`0x2A`) |
+| Front Chassis Fan0 and Fan1 | PWM3 (shared) | tach3 (`0x2C`), tach4 (`0x2E`) |
+
+The four tachs matched the BIOS WMI chassis readings exactly (921/1,093/653/642 rpm against 922/1,093/653/642).
+
+The zone bits show that **no PECI (CPU) temperature drives these fans**. They follow only the board's own sensors. So under CPU load the chassis fans don't speed up unless the board itself warms.
+
+### How this tool controls them
+
+It never switches the chip to manual or writes the duty registers. It only raises **PWMmin**, the floor of the chip's automatic curve:
+- 5 % = the BIOS floor, read once and kept in the snapshot.
+- 100 % = the chip's PWMmax, which is the most its own curve would use.
+- The chip still goes higher when its own sensors call for it, and THERM still forces full speed.
+- Values below the BIOS floor are never written.
+
+Measured: raising Rear1's floor to `0xD8` took that fan from 921 to about 3,040 rpm in 2 s. Raising Front's floor to `0xCC` took both front fans to about 3,000 rpm. Restoring the floor brought them back within about 6 s.
 
 ## No coupling register
 
@@ -113,7 +166,7 @@ This is the HP service-guide view, with the left side panel removed:
 - The PSU runs along the top and has its own fans.
 - CPU1 is upper rear and CPU0 is lower front. Each socket has 4 DIMM slots above and 4 below, under an air shroud with a memory fan.
 - PCIe slots are in the lower rear. Drive bays are upper front, and the front chassis fans sit behind the lower front mesh.
-- The two rear and two front chassis fans are BIOS-controlled. The PSU's own fans are not reported.
+- The two rear and two front chassis fans are on the NCT7491 (see above). The PSU's own fans are not reported.
 
 ## Mapping another model
 

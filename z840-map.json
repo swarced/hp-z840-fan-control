@@ -26,12 +26,22 @@
     { "name": "Mem4",  "wmiLabel": "Memory Fan3", "pwmPage": 1, "pwmOffset": "0x9D", "rpmOffset": "0x6A", "minByte": "0x0D", "maxByte": "0x80", "_note": "identify: +1127 rpm at 0x40; BIOS idle 0x11 / ~802 rpm; BIOS WMI calls it Memory Fan3 (confirmed with Locate)" }
   ],
 
-  "_chassis_note": "Read-only. These fans are not on the NPCD379H (no matching tach on any page, and none of the six PWM registers moves them); the BIOS controls them. Their rpm comes from the hp_wmi_sensors driver (HP BIOS WMI sensors).",
+  "_chassis_note": "The rear and front chassis fans are not on the NPCD379H. They run off an NCT7491 (SMBus 0x2E) that the EC proxies through page 0 0xE5-0xF0 (protocol from github.com/kiwimato/hpz-ecfan); verified 2026-12-02: id 0x1A/0x91, its four tachs equal the BIOS WMI chassis readings. Control only raises each PWM's minimum duty (PWMmin), so the chip keeps its own curve and THERM limits. 5 % = the BIOS floor read at first start (0x4C / 0x59 / 0x33 here), 100 % = the chip's own maximum (PWMmax, 0xD8 / 0xD8 / 0xCC here). Both front fans share PWM3.",
+  "chassisController": {
+    "chip": "NCT7491",
+    "address": "0x2E",
+    "writesEnabled": true,
+    "channels": [
+      { "name": "Rear1", "fans": ["Rear1"],           "minReg": "0x64", "maxReg": "0x38", "dutyReg": "0x30" },
+      { "name": "Rear2", "fans": ["Rear2"],           "minReg": "0x65", "maxReg": "0x39", "dutyReg": "0x31" },
+      { "name": "Front", "fans": ["Front1", "Front2"], "minReg": "0x66", "maxReg": "0x3A", "dutyReg": "0x32" }
+    ]
+  },
   "chassisFans": [
-    { "name": "Rear1",  "wmiLabel": "Rear Chassis Fan0" },
-    { "name": "Rear2",  "wmiLabel": "Rear Chassis Fan1" },
-    { "name": "Front1", "wmiLabel": "Front Chassis Fan0" },
-    { "name": "Front2", "wmiLabel": "Front Chassis Fan1" }
+    { "name": "Rear1",  "wmiLabel": "Rear Chassis Fan0",  "tachReg": "0x28", "channel": "Rear1" },
+    { "name": "Rear2",  "wmiLabel": "Rear Chassis Fan1",  "tachReg": "0x2A", "channel": "Rear2" },
+    { "name": "Front1", "wmiLabel": "Front Chassis Fan0", "tachReg": "0x2C", "channel": "Front" },
+    { "name": "Front2", "wmiLabel": "Front Chassis Fan1", "tachReg": "0x2E", "channel": "Front" }
   ],
 
   "curve": {

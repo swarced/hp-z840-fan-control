@@ -240,7 +240,7 @@ input[type=number] { width: 100%; font: inherit; color: var(--text); background:
     </section>
 
     <section class="widget absent" data-w="chassis" data-title="Chassis fans" id="chassis-w">
-      <div class="section-title"><h2>Chassis fans</h2><span class="sub">run by the BIOS · read-only</span></div>
+      <div class="section-title"><h2>Chassis fans</h2><span class="sub" id="chassub">run by the BIOS · read-only</span></div>
       <div class="grid fans" id="chassis"></div>
     </section>
 
@@ -256,7 +256,7 @@ input[type=number] { width: 100%; font: inherit; color: var(--text); background:
 
       <div class="card ctl hidden" id="ctl-manual">
         <div class="section-title"><h2>Manual speed</h2></div>
-        <p>Fixed duty per fan. The 90&nbsp;°C emergency override still applies.</p>
+        <p>Fixed duty per fan. The emergency override still applies.</p>
         <div class="row all"><span>All fans</span><input type="range" min="5" max="100" id="m-all"><span class="num" id="m-all-v"></span></div>
         <div id="m-rows"></div>
         <div class="btns"><button class="btn primary" id="m-apply" disabled>Apply</button><button class="btn" id="m-revert" disabled>Revert</button></div>
@@ -292,7 +292,7 @@ input[type=number] { width: 100%; font: inherit; color: var(--text); background:
       </button>
       <div id="layout-body">
         <svg id="layout" viewBox="0 0 900 500" role="img" aria-label="Schematic of the Z840 chassis with live fan speeds and temperatures"></svg>
-        <div class="sub" style="margin-top:6px">Layout follows the HP service guide board map; exact fan positions inside the shroud are approximate. Rings show duty, CPU hubs show temperature. Which socket is CPU0 or CPU1, and which memory fans sit with which CPU, is a best guess; use Locate to check. Rear and front chassis fans are run by the BIOS and only monitored.</div>
+        <div class="sub" style="margin-top:6px">Layout follows the HP service guide board map; exact fan positions inside the shroud are approximate. Rings show duty, CPU hubs show temperature. Which socket is CPU0 or CPU1, and which memory fans sit with which CPU, is a best guess; use Locate to check. Rear and front chassis fans follow their own controller's curve (rings show its duty); Manual and Curve only raise its minimum, and both front fans share one setting.</div>
       </div>
     </section>
   </div>
@@ -385,18 +385,37 @@ function renderGpu() {
   $("g-mem").textContent = `${n(g.memUsedMiB)} / ${n(g.memTotalMiB)} MiB`;
 }
 
-// chassis fans: BIOS-controlled, rpm from the HP BIOS WMI sensors (read-only)
+// chassis fans: run by the NCT7491's own curve. With chassis control this service only raises its
+// minimum duty ("floor"); without it they are monitor-only. rpm from the BIOS WMI sensors or the NCT7491.
+function chassisChannel(f) { return (S.chassisChannels || []).find(c => c.name === f.channel); }
 function renderChassis() {
-  const box = $("chassis"), cf = S.chassisFans || [];
+  const box = $("chassis"), cf = S.chassisFans || [], ctl = !!S.chassisControl;
   $("chassis-w").classList.toggle("absent", !cf.length);
-  if (box.children.length !== cf.length) {
-    box.innerHTML = cf.map((f, i) => `<div class="card fan" data-fan="${f.name}" title="${f.label} (BIOS sensor)" onmouseenter="highlight('${f.name}', true)" onmouseleave="highlight('${f.name}', false)"><div class="top"><div class="label">${f.name}</div><span class="tag" style="margin:0">BIOS</span></div>
-      <div class="rpm num" id="ch${i}r"></div>
-      <div class="meta"><span>read-only</span></div>
-      <svg viewBox="0 0 100 24" preserveAspectRatio="none" style="height:24px;margin-top:6px"><polyline id="ch${i}s" fill="none" stroke="var(--muted)" stroke-width="1.5" vector-effect="non-scaling-stroke"/></svg></div>`).join("");
+  $("chassub").textContent = ctl ? (S.biosControl ? "own curve · BIOS floor" : "own curve · floor set by this service") : "run by the BIOS · read-only";
+  const key = cf.map(f => f.name + ":" + (f.channel || "")).join(",");
+  if (box.dataset.key !== key) {
+    box.dataset.key = key;
+    box.innerHTML = cf.map((f, i) => `<div class="card fan" data-fan="${f.name}" title="${f.label} (BIOS sensor name)${f.channel === "Front" ? " · both front fans share one PWM" : ""}" onmouseenter="highlight('${f.name}', true)" onmouseleave="highlight('${f.name}', false)"><div class="top"><div class="label">${f.name}</div>${f.channel
+        ? `<button class="btn tiny" id="ch${i}l" onclick="locateFan('${f.channel}')" title="${f.channel === "Front" ? "Run both front fans" : "Run this fan"} at the chip's maximum for a few seconds">Locate</button>`
+        : `<span class="tag" style="margin:0">BIOS</span>`}</div>
+      <div class="rpm num" id="ch${i}r"></div>${f.channel ? `<div class="bar"><i id="ch${i}b"></i></div>` : ""}
+      <div class="meta num"><span id="ch${i}p">read-only</span><span id="ch${i}x"></span></div>
+      <svg viewBox="0 0 100 24" preserveAspectRatio="none" style="height:24px;margin-top:6px"><polyline id="ch${i}s" fill="none" stroke="var(${f.channel ? "--accent" : "--muted"})" stroke-width="1.5" vector-effect="non-scaling-stroke"/></svg></div>`).join("");
   }
   cf.forEach((f, i) => {
     $(`ch${i}r`).innerHTML = f.rpm == null ? `— <small>no reading</small>` : `${f.rpm.toLocaleString()} <small>rpm</small>`;
+    const c = chassisChannel(f);
+    if (c) {
+      $(`ch${i}b`).style.width = (c.duty ?? 0) + "%";
+      $(`ch${i}p`).textContent = c.duty == null ? "—" : `${c.duty}%`;
+      $(`ch${i}p`).title = "duty the controller is putting out";
+      $(`ch${i}x`).textContent = c.byte == null ? "" : `min ${c.percent}%`;
+      $(`ch${i}x`).title = c.byte == null ? "" : `PWMmin 0x${c.byte.toString(16).toUpperCase()} (BIOS 0x${c.biosByte.toString(16).toUpperCase()})`;
+      const left = (S.locate || {})[c.name], lb = $(`ch${i}l`);
+      box.children[i].classList.toggle("locating", left != null);
+      lb.textContent = left != null ? `Locating ${Math.ceil(left)}s` : "Locate";
+      lb.disabled = left != null || S.panic;
+    }
     const h = fanHist[f.name] || [], max = Math.max(3500, ...h);
     $(`ch${i}s`).setAttribute("points", h.map((v, k) => `${(k / (HIST - 1)) * 100},${23 - (v / max) * 22}`).join(" "));
   });
@@ -464,12 +483,13 @@ const LAYOUT_FANS = {
   Mem1: {x: 645, y: 295, r: 20, title: "Memory fan 1"},
   Mem2: {x: 645, y: 365, r: 20, title: "Memory fan 2"},
 };
-// Chassis fans: the BIOS runs them; rpm only (HP BIOS WMI sensors).
+// Chassis fans on the NCT7491: its own curve; with chassis control this service raises the floor.
+// Without it (no chip found) they are monitor-only.
 const CHASSIS_LAYOUT = {
-  Rear1:  {x: 108, y: 150, r: 28, title: "Rear fan 1", note: "controlled by the BIOS"},
-  Rear2:  {x: 108, y: 228, r: 28, title: "Rear fan 2", note: "controlled by the BIOS"},
-  Front1: {x: 772, y: 312, r: 36, title: "Front fan 1", note: "controlled by the BIOS"},
-  Front2: {x: 772, y: 410, r: 36, title: "Front fan 2", note: "controlled by the BIOS"},
+  Rear1:  {x: 108, y: 150, r: 28, title: "Rear fan 1", channel: "Rear1"},
+  Rear2:  {x: 108, y: 228, r: 28, title: "Rear fan 2", channel: "Rear2"},
+  Front1: {x: 772, y: 312, r: 36, title: "Front fan 1", channel: "Front"},
+  Front2: {x: 772, y: 410, r: 36, title: "Front fan 2", channel: "Front"},
 };
 const GROUP_TAGS = {
   memCpu1: {fans: ["Mem3", "Mem4"], title: "Memory fans 3 · 4", at: [424, 268], anchor: {x: 424, y: 205, r: 55}},
@@ -526,8 +546,8 @@ function fanGlyph(svg, name, f) {
     grp.classList.add(f.readOnly ? "readonly" : "bios");
     el("title", {}, grp).textContent = `${f.title} (${f.note})`;
   } else {
-    grp.addEventListener("click", () => locateFan(name));
-    el("title", {}, grp).textContent = `${f.title} (click to locate)`;
+    grp.addEventListener("click", () => locateFan(f.channel || name));
+    el("title", {}, grp).textContent = `${f.title} (click to locate${f.channel === "Front" ? "; both front fans share one PWM" : ""})`;
   }
   return {grp, rot, arc, blur, hubText, C, f, angle: Math.random() * 360, rpm: 0};
 }
@@ -613,7 +633,9 @@ function buildDiagram() {
   // fans and tags
   D.chassis = {};
   for (const [name, f] of Object.entries(LAYOUT_FANS)) D.fans[name] = fanGlyph(svg, name, f);
-  for (const [name, f] of Object.entries(CHASSIS_LAYOUT)) D.fans[name] = D.chassis[name] = fanGlyph(svg, name, f);
+  D.chassisCtl = !!S.chassisControl;
+  for (const [name, f] of Object.entries(CHASSIS_LAYOUT))
+    D.fans[name] = D.chassis[name] = fanGlyph(svg, name, D.chassisCtl ? f : {...f, note: "run by the BIOS, monitor only"});
   for (const [name, f] of Object.entries(LAYOUT_FANS)) if (f.tag) D.tags[name] = tag(svg, f.tag[0], f.tag[1], f);
   D.groups = {};
   for (const [key, g] of Object.entries(GROUP_TAGS)) D.groups[key] = tag(svg, g.at[0], g.at[1], g.anchor);
@@ -625,7 +647,7 @@ function buildDiagram() {
 }
 
 function renderDiagram() {
-  if (!D.built) buildDiagram();
+  if (!D.built || D.chassisCtl !== !!S.chassisControl) buildDiagram();
   const svg = $("layout");
   svg.classList.toggle("panic", !!S.panic);
   const temp = (n) => (S.temps.find(t => t.name === n) || {}).c;
@@ -641,15 +663,21 @@ function renderDiagram() {
     if (g.hubText) g.hubText.textContent = `${temp(g.f.cpu) || "–"}°`;
     if (D.tags[f.name]) D.tags[f.name].set(g.f.title, `${f.rpm.toLocaleString()} rpm · ${f.percent}%`);
   }
-  // chassis fans: no duty is known, so the ring shows speed against ~3,400 rpm
-  const chassisRpm = {};
-  for (const f of S.chassisFans || []) chassisRpm[f.name] = f.rpm;
+  // chassis fans: the ring shows the NCT7491's duty when known, else speed against ~3,400 rpm
+  const chassisRpm = {}, chassisDuty = {};
+  for (const f of S.chassisFans || []) {
+    chassisRpm[f.name] = f.rpm;
+    const c = chassisChannel(f);
+    if (c && c.duty != null) chassisDuty[f.name] = c.duty;
+  }
   for (const [name, g] of Object.entries(D.chassis)) {
-    const rpm = chassisRpm[name];
+    const rpm = chassisRpm[name], duty = chassisDuty[name];
     g.grp.style.display = rpm === undefined ? "none" : "";
     g.rpm = rpm || 0;
-    g.arc.setAttribute("stroke-dasharray", `${(g.C * Math.min(1, g.rpm / 3400)).toFixed(1)} ${g.C.toFixed(1)}`);
+    const frac = duty != null ? duty / 100 : Math.min(1, g.rpm / 3400);
+    g.arc.setAttribute("stroke-dasharray", `${(g.C * frac).toFixed(1)} ${g.C.toFixed(1)}`);
     g.blur.style.opacity = Math.min(0.45, g.rpm / 3400 * 0.45).toFixed(2);
+    g.grp.classList.toggle("locating", (S.locate || {})[g.f.channel] != null);
   }
   const byName = Object.fromEntries(S.fans.map(f => [f.name, f]));
   for (const [key, gt] of Object.entries(GROUP_TAGS)) {
@@ -658,7 +686,9 @@ function renderDiagram() {
       const rpms = gt.fans.map(n => chassisRpm[n]);
       const known = rpms.some(v => v !== undefined);
       node.hide(!known);
-      if (known) node.set(gt.title, `${rpms.map(v => v == null ? "–" : v.toLocaleString()).join(" · ")} rpm · BIOS`);
+      const duties = gt.fans.map(n => chassisDuty[n]).filter(v => v != null);
+      const tail = duties.length ? `${Math.max(...duties)}%` : "BIOS";
+      if (known) node.set(gt.title, `${rpms.map(v => v == null ? "–" : v.toLocaleString()).join(" · ")} rpm · ${tail}`);
     } else {
       const fs = gt.fans.map(n => byName[n]).filter(Boolean);
       node.hide(!fs.length);
@@ -736,8 +766,13 @@ requestAnimationFrame(animate);
 function manualValues() { return manualDraft || S.manual; }
 function renderManual() {
   const vals = manualValues(), rows = $("m-rows");
-  if (rows.children.length !== Object.keys(vals).length) {
-    rows.innerHTML = Object.keys(vals).map(n => `<div class="row"><span>${n}</span><input type="range" min="5" max="100" data-fan="${n}"><span class="num" data-v="${n}"></span></div>`).join("");
+  if (rows.querySelectorAll(".row").length !== Object.keys(vals).length) {
+    const chassis = new Set((S.chassisChannels || []).map(c => c.name));
+    let first = true;
+    rows.innerHTML = Object.keys(vals).map(n => {
+      const head = chassis.has(n) && first ? (first = false, `<div class="sub" style="margin:10px 0 2px">Chassis fans: minimum speed; their own curve can still go higher. 5% = BIOS floor.</div>`) : "";
+      return `${head}<div class="row"><span>${n === "Front" ? "Front (both)" : n}</span><input type="range" min="5" max="100" data-fan="${n}"><span class="num" data-v="${n}"></span></div>`;
+    }).join("");
     rows.querySelectorAll("input").forEach(inp => inp.addEventListener("input", () => {
       manualDraft = {...manualValues(), [inp.dataset.fan]: +inp.value}; renderManual();
     }));

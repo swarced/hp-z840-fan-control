@@ -35,6 +35,9 @@ class Chip(zf.Hwm):
     def _out(self, port, val):
         if port == self.page_port: self.page = val & 0x0F; return
         off = port - self.base
+        if self.page == 0 and 0xE5 <= off <= 0xF0:
+            self.mem[0][off] = val if off != 0xF0 else 0   # EC mailbox, no device behind it here
+            return
         if not (self.page == 0 and off == 0x04):
             assert self.mem[0][0x04] & 1 == 0, "write while locked"
             assert self.page == 1 and 0x98 <= off <= 0x9D, f"unexpected write p{self.page}:{off:02X}"
