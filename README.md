@@ -191,6 +191,20 @@ python3 tests/test_controller.py
 python3 tests/test_identify.py
 ```
 
+## AI use
+
+This project was built with AI assistance. The code, dashboard, install scripts, tests and documentation were written by Claude (Anthropic) through Claude Code, working under the maintainer's direction. Commits that include AI-written changes carry a `Co-Authored-By: Claude` trailer.
+
+The hardware facts were measured on the maintainer's own HP Z840, not taken from the AI's general knowledge:
+
+- **Register map:** found with the read-only probe and the raise-only `identify` command.
+- **Fan names:** cross-checked against the BIOS sensor names by pulsing one fan at a time.
+- **Duty range:** taken from a ceiling test.
+- **Restore paths:** restore on stop, uninstall and BIOS hand-back were exercised on the real machine.
+- **Controller logic:** covered by the tests in `tests/`, which run against a simulated chip.
+
+All of this was tested on one machine only. Read the code before you trust it with your hardware, and watch your temperatures after installing. Bug reports and corrections are welcome.
+
 ## Credits
 
 - This project was inspired by **[HP Z440 Fan Control](https://github.com/mihaisg/HP-Z440-Fan-Control)** by mihaisg, which first worked out how to drive the NPCD379H on HP Z workstations from Windows.
