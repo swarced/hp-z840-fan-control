@@ -19,13 +19,3 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
----
-
-This project was inspired by HP Z440 Fan Control by mihaisg
-(https://github.com/mihaisg/HP-Z440-Fan-Control), which first documented the
-NPCD379H hardware-monitor access method on HP Z-series workstations. The code
-here is a separate implementation for Linux and the Z840 register map.
-
-HP and Z840 are trademarks of HP Inc. This project is not affiliated with or
-endorsed by HP.
