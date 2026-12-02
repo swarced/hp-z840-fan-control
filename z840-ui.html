@@ -1,0 +1,1061 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Z840 Fan Control</title>
+<style>
+:root {
+  --bg: #f4f5f7; --panel: #ffffff; --panel-2: #f0f2f5; --line: #e2e5ea;
+  --text: #1b1f27; --muted: #6a7282; --accent: #2563eb; --accent-soft: #dbe6fd;
+  --cool: #0f9d76; --warm: #d97706; --hot: #dc2626;
+  --s1: #2563eb; --s2: #9333ea; --s3: #0f9d76;
+  --shadow: 0 1px 2px rgba(16,24,40,.06), 0 1px 3px rgba(16,24,40,.08);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0e1116; --panel: #161a21; --panel-2: #1d222b; --line: #2a303b;
+    --text: #e6e9ef; --muted: #8b93a3; --accent: #5b8cff; --accent-soft: #1f2c4d;
+    --cool: #34d399; --warm: #fbbf24; --hot: #f87171;
+    --s1: #5b8cff; --s2: #c084fc; --s3: #34d399;
+    --shadow: none;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text);
+  font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+.num { font-variant-numeric: tabular-nums; }
+.wrap { max-width: 1180px; margin: 0 auto; padding: 20px 16px 40px; }
+header { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; margin-bottom: 18px; }
+h1 { font-size: 20px; margin: 0; font-weight: 650; letter-spacing: -.01em; }
+.sub { color: var(--muted); font-size: 13px; }
+.spacer { flex: 1; }
+.pill { display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 999px;
+  background: var(--panel); border: 1px solid var(--line); font-size: 13px; font-weight: 550; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+.dot.ok { background: var(--cool); } .dot.bad { background: var(--hot); }
+.seg { display: inline-flex; background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; padding: 3px; }
+.seg button { border: 0; background: transparent; color: var(--muted); font: inherit; font-weight: 600;
+  padding: 7px 16px; border-radius: 7px; cursor: pointer; }
+.seg button.on { background: var(--panel); color: var(--text); box-shadow: var(--shadow); }
+.seg button.on[data-mode="curve"], .seg button.on[data-mode="manual"] { color: var(--accent); }
+.banner { display: none; margin-bottom: 14px; padding: 10px 14px; border-radius: 10px; font-weight: 600;
+  background: color-mix(in srgb, var(--hot) 14%, transparent); color: var(--hot); border: 1px solid var(--hot); }
+.grid { display: grid; gap: 14px; }
+.temps { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; box-shadow: var(--shadow); }
+.label { color: var(--muted); font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
+.big { font-size: 30px; font-weight: 650; letter-spacing: -.02em; line-height: 1.1; margin-top: 4px; }
+.big small { font-size: 15px; color: var(--muted); font-weight: 500; margin-left: 2px; }
+.tag { font-size: 11px; color: var(--accent); background: var(--accent-soft); border-radius: 5px; padding: 1px 6px; margin-left: 6px; vertical-align: 2px; }
+.main { grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); align-items: start; margin-bottom: 14px; }
+.main.one { grid-template-columns: minmax(0, 1fr); }
+@media (max-width: 860px) { .main { grid-template-columns: 1fr; } }
+/* movable widgets */
+.zone { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.zone[data-zone="top"]:not(:empty) { margin-bottom: 14px; }
+.zone.empty-z { display: none; }
+.widget { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.widget.card { display: block; }
+.widget.absent, .widget.off, .widget.lifted { display: none !important; }
+.wbar { display: none; }
+.btn.icon { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; }
+.btn.icon svg { width: 16px; height: 16px; }
+body.editing #edit-toggle { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+.editbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; margin-bottom: 14px; border-color: var(--accent); }
+.editbar-text { flex: 1 1 320px; }
+.tray { display: flex; flex-wrap: wrap; gap: 6px; }
+.tray:empty { display: none; }
+.chip { font: inherit; font-size: 12px; font-weight: 600; padding: 4px 10px; border-radius: 999px; cursor: pointer;
+  border: 1px dashed var(--muted); background: transparent; color: var(--text); }
+.chip:hover { border-color: var(--accent); color: var(--accent); }
+body.editing .zone { min-height: 64px; padding: 6px; margin: -6px; border-radius: 14px; outline: 1px dashed var(--line); }
+body.editing .zone.empty-z { display: flex; }
+body.editing .zone:empty::before { content: "Drop cards here"; margin: auto; color: var(--muted); font-size: 12px; }
+body.editing .widget { position: relative; border-radius: 12px; }
+body.editing .widget:not(.card) { outline: 1px dashed var(--muted); outline-offset: 4px; }
+body.editing .wbar { display: flex; align-items: center; gap: 8px; padding: 4px 4px 4px 2px; margin: -4px 0 6px; border-radius: 8px;
+  background: var(--panel-2); border: 1px solid var(--line); cursor: grab; touch-action: none; user-select: none; }
+body.editing .widget:not(.card) > .wbar { margin: 0; }
+.wbar .grip { color: var(--muted); font-size: 16px; line-height: 1; padding: 0 4px; letter-spacing: -2px; }
+.wbar .wtitle { flex: 1; font-size: 12px; font-weight: 650; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+.wbar .btn { padding: 2px 10px; font-size: 12px; }
+.wph { border: 2px dashed var(--accent); border-radius: 12px; min-height: 56px; display: grid; place-items: center;
+  color: var(--accent); font-size: 12px; font-weight: 600; background: var(--accent-soft); }
+.wghost { position: fixed; left: 0; top: 0; z-index: 50; pointer-events: none; padding: 8px 14px; border-radius: 10px;
+  background: var(--panel); border: 1px solid var(--accent); color: var(--text); font-weight: 650; font-size: 13px;
+  box-shadow: 0 8px 24px rgba(0,0,0,.25); white-space: nowrap; }
+body.dragging-w, body.dragging-w * { cursor: grabbing !important; user-select: none; }
+.tile { position: relative; }
+.tile .eye { display: none; position: absolute; top: 8px; right: 8px; padding: 2px 6px; line-height: 0; }
+.tile .eye svg { width: 14px; height: 14px; }
+body.editing .tile .eye { display: block; }
+.tile.off { display: none; }
+body.editing .tile.off { display: block; opacity: .4; }
+.section-title { display: flex; align-items: baseline; gap: 10px; margin: 0 0 10px; }
+.section-title h2 { font-size: 15px; margin: 0; font-weight: 650; }
+.fans { grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); }
+#chassis { grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); }
+.fan .rpm { font-size: 22px; font-weight: 650; margin-top: 2px; }
+.fan .rpm small { font-size: 12px; color: var(--muted); font-weight: 500; }
+.bar { height: 6px; border-radius: 3px; background: var(--panel-2); margin: 10px 0 6px; overflow: hidden; }
+.bar > i { display: block; height: 100%; background: var(--accent); border-radius: 3px; transition: width .4s; }
+.meta { display: flex; justify-content: space-between; color: var(--muted); font-size: 12px; }
+svg { display: block; width: 100%; height: auto; }
+.chart text { fill: var(--muted); font-size: 11px; }
+.grid-line { stroke: var(--line); stroke-width: 1; }
+.legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
+.legend span::before { content: ""; display: inline-block; width: 10px; height: 3px; border-radius: 2px; margin-right: 6px; vertical-align: middle; background: var(--c); }
+.ctl p { color: var(--muted); margin: 4px 0 12px; }
+.row { display: grid; grid-template-columns: 70px 1fr 48px; align-items: center; gap: 10px; margin: 8px 0; }
+.row.all { padding-bottom: 10px; border-bottom: 1px solid var(--line); margin-bottom: 12px; font-weight: 600; }
+input[type=range] { width: 100%; accent-color: var(--accent); }
+input[type=number] { width: 100%; font: inherit; color: var(--text); background: var(--panel-2); border: 1px solid var(--line); border-radius: 6px; padding: 5px 6px; }
+.btns { display: flex; gap: 8px; margin-top: 14px; flex-wrap: wrap; }
+.btn { font: inherit; font-weight: 600; border-radius: 8px; padding: 8px 14px; cursor: pointer; border: 1px solid var(--line); background: var(--panel-2); color: var(--text); }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn:disabled { opacity: .45; cursor: default; }
+.pts { display: grid; grid-template-columns: 60px 1fr 1fr; gap: 6px 10px; align-items: center; margin-top: 10px; font-size: 13px; }
+.pts .h { color: var(--muted); font-size: 12px; font-weight: 600; }
+.handle { cursor: grab; fill: var(--panel); stroke: var(--accent); stroke-width: 2.5; }
+.handle:hover, .handle.drag { fill: var(--accent); }
+.log { font: 12px/1.6 ui-monospace, SFMono-Regular, Consolas, monospace; color: var(--muted); max-height: 190px; overflow: auto; margin: 0; white-space: pre-wrap; }
+/* chassis diagram */
+.collapse-head { all: unset; box-sizing: border-box; display: flex; align-items: baseline; gap: 10px; width: 100%; cursor: pointer; flex-wrap: wrap; }
+.collapse-head h2 { font-size: 15px; margin: 0; font-weight: 650; }
+.collapse-head:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 6px; }
+.chev { width: 16px; height: 16px; flex: none; align-self: center; color: var(--muted); transition: transform .2s; }
+.collapsed .chev { transform: rotate(-90deg); }
+#layout-body { margin-top: 10px; }
+.collapsed #layout-body { display: none; }
+#layout { max-height: 540px; }
+#layout text { font-family: inherit; }
+.d-case { fill: var(--panel-2); stroke: var(--line); stroke-width: 1.5; transition: stroke .3s; }
+#layout.panic .d-case { stroke: var(--hot); stroke-width: 4; }
+.d-strip { fill: color-mix(in srgb, var(--line) 70%, var(--panel-2)); }
+.d-port { fill: var(--panel-2); }
+.d-mesh { fill: var(--panel-2); }
+.d-psu { fill: url(#g-psu); stroke: var(--line); }
+.d-psufan { fill: var(--panel-2); stroke: var(--line); }
+.d-part { fill: var(--panel); stroke: var(--line); }
+.d-bay { fill: var(--panel-2); stroke: var(--line); }
+.d-board { fill: color-mix(in srgb, var(--cool) 5%, var(--panel)); stroke: var(--line); }
+.d-dot { fill: var(--line); }
+.d-slot { fill: var(--line); }
+.d-card { fill: var(--panel); stroke: var(--line); }
+.d-shroud { fill: color-mix(in srgb, var(--accent) 4%, transparent); stroke: color-mix(in srgb, var(--accent) 35%, transparent); stroke-width: 1.5; stroke-dasharray: 6 5; }
+.d-dimm { fill: var(--muted); opacity: .38; }
+.d-heatsink { fill: var(--panel); stroke: var(--line); }
+.d-fin { stroke: var(--line); stroke-width: 1.5; }
+.d-label { font-size: 11px; fill: var(--muted); letter-spacing: .16em; font-weight: 650; }
+.d-small { font-size: 11px; fill: var(--muted); }
+.d-flow { fill: none; stroke: url(#g-flow); stroke-width: 3; stroke-dasharray: 1 15; stroke-linecap: round; opacity: .7; }
+.d-fan { cursor: pointer; filter: url(#f-soft); }
+.d-track { fill: var(--panel); stroke: var(--line); stroke-width: 4; }
+.d-arc { fill: none; stroke: var(--accent); stroke-width: 4; stroke-linecap: round; transition: stroke-dasharray .6s ease, stroke .2s; }
+.d-well { fill: var(--bg); }
+.d-blur { fill: var(--accent); opacity: 0; transition: opacity .6s; }
+.d-blade { fill: url(#g-blade); }
+.d-hub { fill: var(--panel); stroke: var(--accent); stroke-width: 1.5; }
+.d-hubtext { font-size: 13px; font-weight: 700; fill: var(--text); text-anchor: middle; dominant-baseline: central; pointer-events: none; }
+.d-fan.hl .d-arc { stroke-width: 6; }
+.d-fan.hl .d-track { stroke-width: 6; }
+.d-fan.locating .d-arc { stroke: var(--warm); animation: pulse .8s ease-in-out infinite alternate; }
+.d-fan.locating .d-hub { stroke: var(--warm); }
+.d-fan.locating .d-blur { fill: var(--warm); }
+@keyframes pulse { from { opacity: 1; } to { opacity: .35; } }
+.d-tag { filter: url(#f-soft); pointer-events: none; }
+.d-leader { stroke: var(--muted); stroke-width: 1; opacity: .6; }
+.d-gpu { fill: color-mix(in srgb, var(--panel) 85%, var(--text)); stroke: var(--line); }
+.d-gpuedge { fill: color-mix(in srgb, var(--warm) 60%, var(--panel)); }
+.d-fan.readonly { cursor: default; }
+.d-fan.readonly .d-arc { stroke: var(--s2); }
+.d-fan.bios .d-arc { stroke: var(--muted); }
+#layout .hidden { display: none; }
+.d-tag rect { fill: var(--panel); stroke: var(--line); }
+.d-t1 { font-size: 12px; font-weight: 650; fill: var(--text); }
+.d-t2 { font-size: 11px; fill: var(--muted); font-variant-numeric: tabular-nums; }
+.fan .top { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+.btn.tiny { padding: 2px 8px; font-size: 11px; border-radius: 6px; }
+.fan.hl { outline: 2px solid var(--accent); outline-offset: -1px; }
+.fan.locating { outline: 2px solid var(--warm); outline-offset: -1px; }
+.fan.locating .bar > i { background: var(--warm); }
+@media (prefers-reduced-motion: reduce) { .d-fan.locating .d-arc { animation: none; } }
+.hidden { display: none !important; }
+.err { color: var(--hot); font-size: 13px; margin-top: 8px; min-height: 1em; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>Z840 Fan Control</h1>
+      <div class="sub" id="sub">Connecting…</div>
+    </div>
+    <div class="spacer"></div>
+    <div class="seg" id="modes">
+      <button data-mode="bios">BIOS Auto</button>
+      <button data-mode="manual">Manual</button>
+      <button data-mode="curve">Curve</button>
+    </div>
+    <div class="pill"><span class="dot" id="conn"></span><span id="state">—</span></div>
+    <button class="btn icon" id="edit-toggle" title="Customize layout" aria-pressed="false">
+      <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M2 4h7M13 4h1M2 12h1M7 12h7M11 2v4M5 10v4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+      <span>Customize</span>
+    </button>
+  </header>
+
+  <div class="banner" id="panic">CPU at or above the emergency limit: all fans at 100%.</div>
+
+  <div class="card editbar hidden" id="editbar">
+    <div class="editbar-text"><b>Customize</b> <span class="sub">Drag cards by their handle to move them, or hide what you don't need. The eye on a temperature tile hides just that tile. Saved in this browser.</span></div>
+    <div class="tray" id="tray"></div>
+    <div class="btns" style="margin:0">
+      <button class="btn" id="edit-reset">Reset layout</button>
+      <button class="btn primary" id="edit-done">Done</button>
+    </div>
+  </div>
+
+  <div class="zone" data-zone="top"></div>
+  <div class="grid main" id="main">
+    <div class="zone" data-zone="left"></div>
+    <div class="zone" data-zone="right"></div>
+  </div>
+  <div class="zone" data-zone="bottom"></div>
+
+  <div id="pool" hidden>
+    <section class="widget" data-w="tiles" data-title="Temperature tiles">
+      <div class="grid temps" id="temps"></div>
+    </section>
+
+    <section class="widget card" data-w="tempchart" data-title="Temperature chart">
+      <div class="section-title"><h2>Temperatures</h2><span class="sub">last 10 minutes</span></div>
+      <svg class="chart" id="tchart" viewBox="0 0 640 220" preserveAspectRatio="none"></svg>
+      <div class="legend" id="tlegend"></div>
+    </section>
+
+    <section class="widget" data-w="fans" data-title="Fans">
+      <div class="section-title"><h2>Fans</h2><span class="sub" id="fansub"></span></div>
+      <div class="grid fans" id="fans"></div>
+    </section>
+
+    <section class="widget absent" data-w="chassis" data-title="Chassis fans" id="chassis-w">
+      <div class="section-title"><h2>Chassis fans</h2><span class="sub">run by the BIOS · read-only</span></div>
+      <div class="grid fans" id="chassis"></div>
+    </section>
+
+    <section class="widget absent" data-w="gpu" data-title="Graphics card" id="gpu-w">
+      <div class="grid fans" id="gpucard"></div>
+    </section>
+
+    <section class="widget" data-w="control" data-title="Fan control">
+      <div class="card ctl" id="ctl-bios">
+        <div class="section-title"><h2>BIOS Auto</h2></div>
+        <p>The HP firmware controls the fans. This page only monitors. Switch to Manual or Curve to take over; switching back here hands control straight back to the BIOS.</p>
+      </div>
+
+      <div class="card ctl hidden" id="ctl-manual">
+        <div class="section-title"><h2>Manual speed</h2></div>
+        <p>Fixed duty per fan. The 90&nbsp;°C emergency override still applies.</p>
+        <div class="row all"><span>All fans</span><input type="range" min="5" max="100" id="m-all"><span class="num" id="m-all-v"></span></div>
+        <div id="m-rows"></div>
+        <div class="btns"><button class="btn primary" id="m-apply" disabled>Apply</button><button class="btn" id="m-revert" disabled>Revert</button></div>
+        <div class="err" id="m-err"></div>
+      </div>
+
+      <div class="card ctl hidden" id="ctl-curve">
+        <div class="section-title"><h2>Fan curve</h2><span class="sub">hotter CPU drives all fans</span></div>
+        <svg class="chart" id="cchart" viewBox="0 0 420 250"></svg>
+        <div class="pts" id="c-pts"></div>
+        <div class="row" style="grid-template-columns: 1fr 90px; margin-top:12px">
+          <span class="sub">Ramp-down hysteresis (°C)</span><input type="number" id="c-hyst" min="0" max="10" step="0.5">
+        </div>
+        <div class="btns">
+          <button class="btn primary" id="c-apply" disabled>Apply</button>
+          <button class="btn" id="c-revert" disabled>Revert</button>
+          <button class="btn" id="c-quiet">Quiet preset</button>
+        </div>
+        <div class="err" id="c-err"></div>
+      </div>
+    </section>
+
+    <section class="widget card" data-w="activity" data-title="Activity">
+      <div class="section-title"><h2>Activity</h2></div>
+      <pre class="log" id="log"></pre>
+    </section>
+
+    <section class="widget card layout-card" data-w="diagram" data-title="Inside the Z840" id="layout-card">
+      <button class="collapse-head" id="layout-toggle" aria-expanded="true" aria-controls="layout-body">
+        <svg class="chev" viewBox="0 0 16 16" width="16" height="16"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <h2>Inside the Z840</h2>
+        <span class="sub">left side panel removed · click a fan to locate it</span>
+      </button>
+      <div id="layout-body">
+        <svg id="layout" viewBox="0 0 900 500" role="img" aria-label="Schematic of the Z840 chassis with live fan speeds and temperatures"></svg>
+        <div class="sub" style="margin-top:6px">Layout follows the HP service guide board map; exact fan positions inside the shroud are approximate. Rings show duty, CPU hubs show temperature. Which socket is CPU0 or CPU1, and which memory fans sit with which CPU, is a best guess; use Locate to check. Rear and front chassis fans are run by the BIOS and only monitored.</div>
+      </div>
+    </section>
+  </div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const NS = "http://www.w3.org/2000/svg";
+const HIST = 600;                       // samples kept (~10 min at 1 s)
+const QUIET = [{tempC:52,percent:5},{tempC:62,percent:20},{tempC:72,percent:50},{tempC:82,percent:100}];
+let S = null, hist = [], fanHist = {};
+let manualDraft = null, curveDraft = null, hystDraft = null;
+
+function el(tag, attrs = {}, parent) {
+  const e = document.createElementNS(NS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (parent) parent.appendChild(e);
+  return e;
+}
+function tempColor(c) { return c >= 75 ? "var(--hot)" : c >= 60 ? "var(--warm)" : "var(--cool)"; }
+
+async function api(path, body) {
+  const r = await fetch(path, body ? { method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body) } : {});
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+}
+
+// ---------- rendering ----------
+function renderHeader() {
+  const modeName = {bios: "BIOS Auto", manual: "Manual", curve: "Curve"}[S.mode];
+  let st = modeName;
+  if (S.panic) st = "Emergency: 100%";
+  else if (S.mode === "curve" && S.targetPercent != null) st += ` · ${S.targetPercent}%`;
+  else if (S.mode !== "bios" && S.biosControl) st += " · BIOS (no temp)";
+  $("state").textContent = st;
+  const where = S.host ? `${S.host.name} · ${(S.host.urls[0] || "").replace(/^http:\/\/|\/$/g, "")} · ` : "";
+  $("sub").textContent = `${where}CPU max ${S.cpuMax} °C · updated ${S.time.slice(11)}`;
+  document.querySelectorAll("#modes button").forEach(b => b.classList.toggle("on", b.dataset.mode === S.mode));
+  $("panic").style.display = S.panic ? "block" : "none";
+  for (const m of ["bios", "manual", "curve"]) $("ctl-" + m).classList.toggle("hidden", m !== S.mode);
+}
+
+// board sensors plus the GPU (read via nvidia-smi on the host)
+function tempsView() {
+  const t = S.temps.slice();
+  if (S.gpu && S.gpu.tempC != null) t.push({name: "GPU", c: Math.round(S.gpu.tempC), gpu: true});
+  return t;
+}
+
+function renderTemps() {
+  const box = $("temps"), temps = tempsView();
+  if (box.children.length !== temps.length) {
+    box.innerHTML = temps.map((t, i) => `<div class="card tile" data-tile="${t.name}"><button class="btn tiny eye" id="t${i}e" onclick="toggleTile('${t.name}')"></button><div class="label">${t.name}${t.curve ? '<span class="tag">curve</span>' : ""}</div><div class="big num" id="t${i}"></div></div>`).join("");
+  }
+  let shown = 0;
+  temps.forEach((t, i) => {
+    const e = $("t" + i), off = L.tilesOff.includes(t.name), eye = $(`t${i}e`);
+    e.innerHTML = `${t.c || "—"}<small>°C</small>`;
+    e.style.color = t.curve || t.gpu ? tempColor(t.c) : "";
+    box.children[i].classList.toggle("off", off);
+    if (eye.dataset.off !== String(off)) {
+      eye.dataset.off = String(off);
+      eye.innerHTML = off ? EYE_OFF : EYE;
+      eye.title = off ? `Show the ${t.name} tile` : `Hide the ${t.name} tile`;
+    }
+    if (!off) shown++;
+  });
+  widgetEl("tiles").classList.toggle("vacant", !shown);
+}
+
+function renderGpu() {
+  const box = $("gpucard"), g = S.gpu;
+  $("gpu-w").classList.toggle("absent", !g);
+  if (!g) return;
+  if (!box.children.length) {
+    box.innerHTML = `<div class="card fan" data-fan="GPU" onmouseenter="highlight('GPU', true)" onmouseleave="highlight('GPU', false)">
+      <div class="top"><div class="label" id="g-name"></div><span class="tag" style="margin:0">card controls its fan</span></div>
+      <div class="rpm num" id="g-fan"></div><div class="bar"><i id="g-bar"></i></div>
+      <div class="meta num"><span id="g-temp"></span><span id="g-power"></span></div>
+      <div class="meta num" style="margin-top:4px"><span id="g-util"></span><span id="g-mem"></span></div></div>`;
+  }
+  const fan = g.fanPercent ?? 0, n = (v, d = 0) => v == null ? "—" : v.toFixed(d);
+  $("g-name").textContent = g.name.replace(/^NVIDIA (GeForce )?/, "");
+  $("g-fan").innerHTML = `${n(g.fanPercent)}% <small>fan${fan === 0 ? " · stopped (idle)" : ""}</small>`;
+  $("g-bar").style.width = fan + "%";
+  $("g-temp").textContent = `${n(g.tempC)} °C`;
+  $("g-power").textContent = `${n(g.powerW, 1)} / ${n(g.powerLimitW)} W`;
+  $("g-util").textContent = `load ${n(g.utilPercent)}%`;
+  $("g-mem").textContent = `${n(g.memUsedMiB)} / ${n(g.memTotalMiB)} MiB`;
+}
+
+// chassis fans: BIOS-controlled, rpm from the HP BIOS WMI sensors (read-only)
+function renderChassis() {
+  const box = $("chassis"), cf = S.chassisFans || [];
+  $("chassis-w").classList.toggle("absent", !cf.length);
+  if (box.children.length !== cf.length) {
+    box.innerHTML = cf.map((f, i) => `<div class="card fan" data-fan="${f.name}" title="${f.label} (BIOS sensor)" onmouseenter="highlight('${f.name}', true)" onmouseleave="highlight('${f.name}', false)"><div class="top"><div class="label">${f.name}</div><span class="tag" style="margin:0">BIOS</span></div>
+      <div class="rpm num" id="ch${i}r"></div>
+      <div class="meta"><span>read-only</span></div>
+      <svg viewBox="0 0 100 24" preserveAspectRatio="none" style="height:24px;margin-top:6px"><polyline id="ch${i}s" fill="none" stroke="var(--muted)" stroke-width="1.5" vector-effect="non-scaling-stroke"/></svg></div>`).join("");
+  }
+  cf.forEach((f, i) => {
+    $(`ch${i}r`).innerHTML = f.rpm == null ? `— <small>no reading</small>` : `${f.rpm.toLocaleString()} <small>rpm</small>`;
+    const h = fanHist[f.name] || [], max = Math.max(3500, ...h);
+    $(`ch${i}s`).setAttribute("points", h.map((v, k) => `${(k / (HIST - 1)) * 100},${23 - (v / max) * 22}`).join(" "));
+  });
+}
+
+function renderFans() {
+  const box = $("fans");
+  if (box.children.length !== S.fans.length) {
+    box.innerHTML = S.fans.map((f, i) => `<div class="card fan" data-fan="${f.name}" onmouseenter="highlight('${f.name}', true)" onmouseleave="highlight('${f.name}', false)"><div class="top"><div class="label">${f.name}</div><button class="btn tiny" id="f${i}l" onclick="locateFan('${f.name}')" title="Run this fan at full speed for a few seconds">Locate</button></div>
+      <div class="rpm num" id="f${i}r"></div><div class="bar"><i id="f${i}b"></i></div>
+      <div class="meta num"><span id="f${i}p"></span><span id="f${i}x"></span></div>
+      <svg viewBox="0 0 100 24" preserveAspectRatio="none" style="height:24px;margin-top:6px"><polyline id="f${i}s" fill="none" stroke="var(--accent)" stroke-width="1.5" vector-effect="non-scaling-stroke"/></svg></div>`).join("");
+  }
+  S.fans.forEach((f, i) => {
+    $(`f${i}r`).innerHTML = `${f.rpm.toLocaleString()} <small>rpm${f.settling ? " · settling" : ""}</small>`;
+    $(`f${i}b`).style.width = f.percent + "%";
+    $(`f${i}p`).textContent = f.percent + "%";
+    $(`f${i}x`).textContent = "0x" + f.byte.toString(16).toUpperCase().padStart(2, "0");
+    const left = (S.locate || {})[f.name];
+    box.children[i].classList.toggle("locating", left != null);
+    const lb = $(`f${i}l`);
+    lb.textContent = left != null ? `Locating ${Math.ceil(left)}s` : "Locate";
+    lb.disabled = left != null || S.panic;
+    const h = fanHist[f.name] || [];
+    const max = Math.max(3500, ...h);
+    $(`f${i}s`).setAttribute("points", h.map((v, k) => `${(k / (HIST - 1)) * 100},${23 - (v / max) * 22}`).join(" "));
+  });
+  $("fansub").textContent = S.biosControl ? "BIOS in control" : "controlled by this service";
+}
+
+function renderTempChart() {
+  const svg = $("tchart"); svg.innerHTML = "";
+  const W = 640, H = 220, L = 34, R = 8, T = 8, B = 20, lo = 20, hi = 100;
+  const x = (k) => L + (k / (HIST - 1)) * (W - L - R);
+  const y = (c) => T + (1 - (Math.min(hi, Math.max(lo, c)) - lo) / (hi - lo)) * (H - T - B);
+  for (let c = lo; c <= hi; c += 20) {
+    el("line", {x1: L, x2: W - R, y1: y(c), y2: y(c), class: "grid-line"}, svg);
+    el("text", {x: L - 6, y: y(c) + 4, "text-anchor": "end"}, svg).textContent = c + "°";
+  }
+  const panic = S.curve.panicTempC;
+  el("line", {x1: L, x2: W - R, y1: y(panic), y2: y(panic), stroke: "var(--hot)", "stroke-dasharray": "4 4", "stroke-width": 1}, svg);
+  el("text", {x: W - R, y: y(panic) - 4, "text-anchor": "end"}, svg).textContent = `emergency ${panic}°`;
+  el("text", {x: L, y: H - 4}, svg).textContent = "−10 min";
+  el("text", {x: W - R, y: H - 4, "text-anchor": "end"}, svg).textContent = "now";
+  const colors = ["var(--s1)", "var(--s2)", "var(--s3)", "var(--warm)", "var(--muted)"];
+  const shown = tempsView().map((t, i) => ({...t, i})).filter(t => t.curve || t.gpu || /ambient/i.test(t.name));
+  const off = HIST - hist.length;
+  shown.forEach((t, n) => {
+    const pts = hist.map((s, k) => s.temps[t.i] > 0 ? `${x(off + k)},${y(s.temps[t.i])}` : null).filter(Boolean).join(" ");
+    el("polyline", {points: pts, fill: "none", stroke: colors[n], "stroke-width": 2, "stroke-linejoin": "round", "vector-effect": "non-scaling-stroke"}, svg);
+  });
+  $("tlegend").innerHTML = shown.map((t, n) => `<span style="--c:${colors[n]}">${t.name}</span>`).join("");
+}
+
+// ---------- chassis diagram ----------
+// Schematic of the Z840 with the left access panel removed, after the HP service-guide board map:
+// rear on the left, front on the right, PSU along the top, CPU1 upper-rear, CPU0 lower-front,
+// DIMMs above and below each socket under one air shroud, PCIe in the lower rear.
+// Fans this service controls. Memory fans share one tag per CPU shroud.
+const LAYOUT_FANS = {
+  CPU1: {x: 300, y: 205, r: 50, title: "CPU1 fan", tag: [440, 128], cpu: "CPU1"},
+  Mem3: {x: 396, y: 205, r: 20, title: "Memory fan 3"},
+  Mem4: {x: 452, y: 205, r: 20, title: "Memory fan 4"},
+  CPU0: {x: 545, y: 330, r: 50, title: "CPU0 fan", tag: [545, 456], cpu: "CPU0"},
+  Mem1: {x: 645, y: 295, r: 20, title: "Memory fan 1"},
+  Mem2: {x: 645, y: 365, r: 20, title: "Memory fan 2"},
+};
+// Chassis fans: the BIOS runs them; rpm only (HP BIOS WMI sensors).
+const CHASSIS_LAYOUT = {
+  Rear1:  {x: 108, y: 150, r: 28, title: "Rear fan 1", note: "controlled by the BIOS"},
+  Rear2:  {x: 108, y: 228, r: 28, title: "Rear fan 2", note: "controlled by the BIOS"},
+  Front1: {x: 772, y: 312, r: 36, title: "Front fan 1", note: "controlled by the BIOS"},
+  Front2: {x: 772, y: 410, r: 36, title: "Front fan 2", note: "controlled by the BIOS"},
+};
+const GROUP_TAGS = {
+  memCpu1: {fans: ["Mem3", "Mem4"], title: "Memory fans 3 · 4", at: [424, 268], anchor: {x: 424, y: 205, r: 55}},
+  memCpu0: {fans: ["Mem1", "Mem2"], title: "Memory fans 1 · 2", at: [645, 200], anchor: {x: 645, y: 330, r: 60}},
+  rear:    {fans: ["Rear1", "Rear2"], title: "Rear fans", at: [112, 292], anchor: {x: 108, y: 189, r: 74}, bios: true},
+  front:   {fans: ["Front1", "Front2"], title: "Front fans", at: [772, 240], anchor: {x: 772, y: 361, r: 98}, bios: true},
+};
+const GPU_FAN = {x: 300, y: 361, r: 24, title: "GPU fan", tag: [200, 470], readOnly: true, note: "controlled by the card itself"};
+const CPU_POS = {CPU1: [300, 205], CPU0: [545, 330]};
+const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+const D = {built: false, fans: {}, tags: {}, heat: {}, flows: [], flowOffset: 0, flowSpeed: 10};
+
+function tag(parent, x, y, fan) {
+  if (fan) {  // leader line from the fan's ring toward the tag (the tag box covers its inner end)
+    const a = Math.atan2(y - fan.y, x - fan.x), d = fan.r + 9;
+    el("line", {x1: fan.x + Math.cos(a) * d, y1: fan.y + Math.sin(a) * d, x2: x, y2: y, class: "d-leader"}, parent);
+  }
+  const leader = parent.lastChild && fan ? parent.lastChild : null;
+  const grp = el("g", {class: "d-tag"}, parent);
+  const rect = el("rect", {rx: 8}, grp);
+  const t1 = el("text", {x, y, "text-anchor": "middle", class: "d-t1"}, grp);
+  const t2 = el("text", {x, y: y + 15, "text-anchor": "middle", class: "d-t2"}, grp);
+  return {
+    hide(h) { grp.style.display = h ? "none" : ""; if (leader) leader.style.display = h ? "none" : ""; },
+    set(a, b, color) {
+      if (t1.textContent !== a) t1.textContent = a;
+      if (t2.textContent !== (b || "")) t2.textContent = b || "";
+      t1.style.fill = color || "";
+      const w = Math.max(t1.getComputedTextLength(), b ? t2.getComputedTextLength() : 0) + 18;
+      if (w <= 18) return;  // not visible yet (collapsed)
+      rect.setAttribute("x", x - w / 2); rect.setAttribute("width", w);
+      rect.setAttribute("y", y - 15); rect.setAttribute("height", b ? 38 : 22);
+    }
+  };
+}
+
+function fanGlyph(svg, name, f) {
+  const grp = el("g", {class: "d-fan", "data-fan": name}, svg);
+  const ringR = f.r + 7, C = 2 * Math.PI * ringR;
+  el("circle", {cx: f.x, cy: f.y, r: ringR, class: "d-track"}, grp);
+  const arc = el("circle", {cx: f.x, cy: f.y, r: ringR, class: "d-arc", transform: `rotate(-90 ${f.x} ${f.y})`, "stroke-dasharray": `0 ${C}`}, grp);
+  el("circle", {cx: f.x, cy: f.y, r: f.r, class: "d-well"}, grp);
+  const blur = el("circle", {cx: f.x, cy: f.y, r: f.r * 0.93, class: "d-blur"}, grp);
+  const rot = el("g", {}, grp);
+  const h = f.r * 0.36, r = f.r * 0.93;
+  const blade = `M ${f.x + h * 0.9} ${f.y - h * 0.42} C ${f.x + r * 0.45} ${f.y - r * 0.66}, ${f.x + r * 0.92} ${f.y - r * 0.5}, ${f.x + r} ${f.y - r * 0.1}
+                 C ${f.x + r * 0.76} ${f.y + r * 0.06}, ${f.x + r * 0.45} ${f.y + r * 0.04}, ${f.x + h * 0.9} ${f.y + h * 0.42} Z`;
+  for (let i = 0; i < 7; i++) el("path", {d: blade, class: "d-blade", transform: `rotate(${i * 360 / 7} ${f.x} ${f.y})`}, rot);
+  el("circle", {cx: f.x, cy: f.y, r: h, class: "d-hub"}, grp);
+  const hubText = f.cpu ? el("text", {x: f.x, y: f.y + 1, class: "d-hubtext"}, grp) : null;
+  grp.addEventListener("mouseenter", () => highlight(name, true));
+  grp.addEventListener("mouseleave", () => highlight(name, false));
+  if (f.readOnly || f.note) {
+    grp.classList.add(f.readOnly ? "readonly" : "bios");
+    el("title", {}, grp).textContent = `${f.title} (${f.note})`;
+  } else {
+    grp.addEventListener("click", () => locateFan(name));
+    el("title", {}, grp).textContent = `${f.title} (click to locate)`;
+  }
+  return {grp, rot, arc, blur, hubText, C, f, angle: Math.random() * 360, rpm: 0};
+}
+
+function buildDiagram() {
+  const svg = $("layout");
+  svg.innerHTML = "";
+  D.flows = [];
+  const defs = el("defs", {}, svg);
+  const grad = (tagName, id, attrs, stops) => {
+    const g = el(tagName, {id, ...attrs}, defs);
+    for (const [off, style] of stops) el("stop", {offset: off, style}, g);
+    return g;
+  };
+  grad("linearGradient", "g-blade", {x1: 0, y1: 0, x2: 1, y2: 1}, [["0", "stop-color:var(--accent);stop-opacity:1"], ["1", "stop-color:var(--accent);stop-opacity:.55"]]);
+  grad("linearGradient", "g-flow", {gradientUnits: "userSpaceOnUse", x1: 880, y1: 0, x2: 20, y2: 0}, [["0", "stop-color:var(--s1)"], ["0.55", "stop-color:var(--warm)"], ["1", "stop-color:var(--hot)"]]);
+  grad("linearGradient", "g-psu", {x1: 0, y1: 0, x2: 0, y2: 1}, [["0", "stop-color:var(--panel)"], ["1", "stop-color:var(--panel-2)"]]);
+  for (const cpu of ["CPU0", "CPU1", "GPU"]) {
+    const g = grad("radialGradient", "g-heat-" + cpu, {}, [["0", "stop-color:var(--cool);stop-opacity:.5"], ["1", "stop-color:var(--cool);stop-opacity:0"]]);
+    D.heat[cpu] = g.querySelectorAll("stop")[0];
+  }
+  const pat = el("pattern", {id: "p-dots", width: 14, height: 14, patternUnits: "userSpaceOnUse"}, defs);
+  el("circle", {cx: 2, cy: 2, r: 1, class: "d-dot"}, pat);
+  const shadow = el("filter", {id: "f-soft", x: "-20%", y: "-20%", width: "140%", height: "160%"}, defs);
+  el("feDropShadow", {dx: 0, dy: 1.5, stdDeviation: 2, "flood-opacity": 0.22}, shadow);
+
+  // chassis + rear / front panels
+  el("rect", {x: 16, y: 16, width: 868, height: 488, rx: 22, class: "d-case"}, svg);
+  el("rect", {x: 16, y: 16, width: 44, height: 488, rx: 18, class: "d-strip"}, svg);
+  el("rect", {x: 840, y: 16, width: 44, height: 488, rx: 18, class: "d-strip"}, svg);
+  for (let i = 0; i < 4; i++) el("rect", {x: 28, y: 120 + i * 20, width: 20, height: 11, rx: 3, class: "d-port"}, svg);
+  for (let i = 0; i < 7; i++) el("rect", {x: 30, y: 324 + i * 20, width: 16, height: 6, rx: 2, class: "d-port"}, svg);
+  for (let y = 262; y <= 486; y += 10) for (let x = 852; x <= 872; x += 10) el("circle", {cx: x, cy: y, r: 2, class: "d-mesh"}, svg);
+  el("text", {class: "d-label", transform: "translate(38 66) rotate(-90)", "text-anchor": "middle"}, svg).textContent = "REAR";
+  el("text", {class: "d-label", transform: "translate(862 140) rotate(90)", "text-anchor": "middle"}, svg).textContent = "FRONT";
+
+  // PSU along the top (own fans, not controlled here)
+  el("rect", {x: 70, y: 28, width: 612, height: 60, rx: 12, class: "d-psu"}, svg);
+  for (const cx of [104, 150]) {
+    el("circle", {cx, cy: 58, r: 18, class: "d-psufan"}, svg);
+    el("circle", {cx, cy: 58, r: 5, class: "d-port"}, svg);
+  }
+  el("text", {x: 186, y: 62, class: "d-small"}, svg).textContent = "Power supply · own fans, not reported";
+
+  // front bays
+  el("rect", {x: 700, y: 28, width: 130, height: 188, rx: 12, class: "d-part"}, svg);
+  el("rect", {x: 712, y: 40, width: 106, height: 14, rx: 4, class: "d-bay"}, svg);
+  for (let i = 0; i < 2; i++) el("rect", {x: 712, y: 64 + i * 56, width: 106, height: 46, rx: 6, class: "d-bay"}, svg);
+  el("text", {x: 765, y: 202, "text-anchor": "middle", class: "d-small"}, svg).textContent = "drive bays";
+
+  // motherboard
+  el("rect", {x: 70, y: 100, width: 620, height: 392, rx: 14, class: "d-board"}, svg);
+  el("rect", {x: 70, y: 100, width: 620, height: 392, rx: 14, fill: "url(#p-dots)"}, svg);
+
+  // PCIe, lower rear
+  for (let i = 0; i < 7; i++) el("rect", {x: 86, y: 322 + i * 20, width: 270, height: 5, rx: 2.5, class: "d-slot"}, svg);
+  // graphics card in the PCIe slots (shown only when the host can read it)
+  const gpu = el("g", {id: "d-gpu", class: "hidden"}, svg);
+  el("circle", {cx: 217, cy: 361, r: 120, fill: "url(#g-heat-GPU)"}, gpu);
+  el("rect", {x: 86, y: 330, width: 262, height: 62, rx: 10, class: "d-gpu"}, gpu);
+  el("rect", {x: 86, y: 386, width: 120, height: 6, rx: 2, class: "d-gpuedge"}, gpu);
+  D.gpuName = el("text", {x: 100, y: 356, class: "d-t1"}, gpu);
+  D.gpuTemp = el("text", {x: 100, y: 373, class: "d-t2"}, gpu);
+
+  // air shroud over both CPUs and their DIMMs
+  el("path", {d: "M 236 108 H 470 Q 482 108 482 120 V 222 H 670 Q 682 222 682 234 V 422 Q 682 434 670 434 H 470 Q 458 434 458 422 V 312 H 236 Q 224 312 224 300 V 120 Q 224 108 236 108 Z", class: "d-shroud"}, svg);
+
+  // heat glow, DIMMs and heatsinks
+  for (const [cpu, [cx, cy]] of Object.entries(CPU_POS)) el("circle", {cx, cy, r: 105, fill: `url(#g-heat-${cpu})`}, svg);
+  const dimms = (x0, y0) => { for (let i = 0; i < 4; i++) el("rect", {x: x0, y: y0 + i * 7.5, width: 110, height: 4, rx: 2, class: "d-dimm"}, svg); };
+  dimms(245, 114); dimms(245, 270); dimms(490, 238); dimms(490, 396);
+  for (const [cx, cy] of Object.values(CPU_POS)) {
+    el("rect", {x: cx - 62, y: cy - 62, width: 124, height: 124, rx: 14, class: "d-heatsink"}, svg);
+    for (let i = 1; i < 8; i++) el("line", {x1: cx - 62 + i * 15.5, x2: cx - 62 + i * 15.5, y1: cy - 56, y2: cy + 56, class: "d-fin"}, svg);
+  }
+
+  // airflow: front (right, cool) to rear (left, warm)
+  for (const d of ["M 838 290 C 760 250, 520 205, 300 205 S 150 175, 62 150",
+                   "M 838 400 C 720 345, 650 330, 545 330 C 430 330, 360 240, 62 228",
+                   "M 838 440 C 650 448, 420 410, 62 380"])
+    D.flows.push(el("path", {d, class: "d-flow"}, svg));
+
+  // fans and tags
+  D.chassis = {};
+  for (const [name, f] of Object.entries(LAYOUT_FANS)) D.fans[name] = fanGlyph(svg, name, f);
+  for (const [name, f] of Object.entries(CHASSIS_LAYOUT)) D.fans[name] = D.chassis[name] = fanGlyph(svg, name, f);
+  for (const [name, f] of Object.entries(LAYOUT_FANS)) if (f.tag) D.tags[name] = tag(svg, f.tag[0], f.tag[1], f);
+  D.groups = {};
+  for (const [key, g] of Object.entries(GROUP_TAGS)) D.groups[key] = tag(svg, g.at[0], g.at[1], g.anchor);
+  D.gpuFan = fanGlyph(gpu, "GPU", GPU_FAN);
+  D.gpuTag = tag(gpu, GPU_FAN.tag[0], GPU_FAN.tag[1], GPU_FAN);
+  D.tags.ambient = tag(svg, 772, 478);
+  D.tags.board = tag(svg, 380, 478);
+  D.built = true;
+}
+
+function renderDiagram() {
+  if (!D.built) buildDiagram();
+  const svg = $("layout");
+  svg.classList.toggle("panic", !!S.panic);
+  const temp = (n) => (S.temps.find(t => t.name === n) || {}).c;
+  let pctSum = 0;
+  for (const f of S.fans) {
+    const g = D.fans[f.name];
+    if (!g) continue;
+    g.rpm = f.rpm;
+    pctSum += f.percent;
+    g.arc.setAttribute("stroke-dasharray", `${(g.C * f.percent / 100).toFixed(1)} ${g.C.toFixed(1)}`);
+    g.blur.style.opacity = Math.min(0.45, f.rpm / 3400 * 0.45).toFixed(2);
+    g.grp.classList.toggle("locating", (S.locate || {})[f.name] != null);
+    if (g.hubText) g.hubText.textContent = `${temp(g.f.cpu) || "–"}°`;
+    if (D.tags[f.name]) D.tags[f.name].set(g.f.title, `${f.rpm.toLocaleString()} rpm · ${f.percent}%`);
+  }
+  // chassis fans: no duty is known, so the ring shows speed against ~3,400 rpm
+  const chassisRpm = {};
+  for (const f of S.chassisFans || []) chassisRpm[f.name] = f.rpm;
+  for (const [name, g] of Object.entries(D.chassis)) {
+    const rpm = chassisRpm[name];
+    g.grp.style.display = rpm === undefined ? "none" : "";
+    g.rpm = rpm || 0;
+    g.arc.setAttribute("stroke-dasharray", `${(g.C * Math.min(1, g.rpm / 3400)).toFixed(1)} ${g.C.toFixed(1)}`);
+    g.blur.style.opacity = Math.min(0.45, g.rpm / 3400 * 0.45).toFixed(2);
+  }
+  const byName = Object.fromEntries(S.fans.map(f => [f.name, f]));
+  for (const [key, gt] of Object.entries(GROUP_TAGS)) {
+    const node = D.groups[key];
+    if (gt.bios) {
+      const rpms = gt.fans.map(n => chassisRpm[n]);
+      const known = rpms.some(v => v !== undefined);
+      node.hide(!known);
+      if (known) node.set(gt.title, `${rpms.map(v => v == null ? "–" : v.toLocaleString()).join(" · ")} rpm · BIOS`);
+    } else {
+      const fs = gt.fans.map(n => byName[n]).filter(Boolean);
+      node.hide(!fs.length);
+      if (fs.length) node.set(gt.title, `${fs.map(f => f.rpm.toLocaleString()).join(" · ")} rpm · ${Math.max(...fs.map(f => f.percent))}%`);
+    }
+  }
+  D.flowSpeed = 10 + (pctSum / Math.max(1, S.fans.length)) * 1.6;
+  for (const cpu of ["CPU0", "CPU1"]) {
+    const c = temp(cpu) || 0;
+    D.heat[cpu].style.stopColor = tempColor(c);
+    D.heat[cpu].style.stopOpacity = Math.min(0.75, Math.max(0.12, (c - 30) / 50)).toFixed(2);
+  }
+  const gpu = S.gpu;
+  $("d-gpu").classList.toggle("hidden", !gpu);
+  if (gpu) {
+    const fan = gpu.fanPercent ?? 0, t = gpu.tempC ?? 0, gf = D.gpuFan;
+    gf.rpm = fan / 100 * 3400;   // nvidia-smi reports duty, not rpm: spin by duty
+    gf.arc.setAttribute("stroke-dasharray", `${(gf.C * fan / 100).toFixed(1)} ${gf.C.toFixed(1)}`);
+    gf.blur.style.opacity = (fan / 100 * 0.45).toFixed(2);
+    D.gpuName.textContent = gpu.name.replace(/^NVIDIA (GeForce )?/, "");
+    D.gpuTemp.textContent = `${Math.round(t)} °C · ${gpu.powerW == null ? "–" : gpu.powerW.toFixed(0)} W`;
+    D.gpuTemp.style.fill = tempColor(t);
+    D.heat.GPU.style.stopColor = tempColor(t);
+    D.heat.GPU.style.stopOpacity = Math.min(0.75, Math.max(0.12, (t - 30) / 50)).toFixed(2);
+    D.gpuTag.set("GPU fan", fan === 0 ? "0% · stopped (idle)" : `${fan.toFixed(0)}% duty`);
+  }
+  const amb = temp("Ambient");
+  D.tags.ambient.set(`Intake ${amb || "–"} °C`, "");
+  const extra = S.temps.filter(t => !t.curve && !/ambient/i.test(t.name));
+  D.tags.board.set("Board sensors", extra.map(t => `${t.name.replace(/^Temp/, "0x")} ${t.c}°`).join(" · "));
+}
+
+async function locateFan(name) {
+  try { S = await api("/api/locate", {fan: name}); render(); } catch (e) { alert(e.message); }
+}
+
+function highlight(name, on) {
+  document.querySelectorAll(`[data-fan="${name}"]`).forEach(n => n.classList.toggle("hl", on));
+}
+
+// collapsible section, remembered per browser
+let layoutCollapsed = false;
+try { layoutCollapsed = localStorage.getItem("z840.layoutCollapsed") === "1"; } catch (e) {}
+function applyCollapse() {
+  $("layout-card").classList.toggle("collapsed", layoutCollapsed);
+  $("layout-toggle").setAttribute("aria-expanded", String(!layoutCollapsed));
+}
+$("layout-toggle").onclick = () => {
+  layoutCollapsed = !layoutCollapsed;
+  try { localStorage.setItem("z840.layoutCollapsed", layoutCollapsed ? "1" : "0"); } catch (e) {}
+  applyCollapse();
+  if (!layoutCollapsed && S) renderDiagram();   // tags need a visible SVG to measure text
+};
+applyCollapse();
+
+let lastFrame = performance.now();
+function animate(now) {
+  const dt = Math.min(0.1, (now - lastFrame) / 1000);
+  lastFrame = now;
+  if (D.built && diagramOn && !reduceMotion && !document.hidden && !layoutCollapsed) {
+    for (const g of [...Object.values(D.fans), ...(D.gpuFan ? [D.gpuFan] : [])]) {
+      if (g.rpm <= 0) continue;
+      // 600 rpm ≈ 0.8 rev/s on screen, 3,400 rpm ≈ 2.6 rev/s (slow enough to stay readable)
+      g.angle = (g.angle + (0.4 + (g.rpm / 3400) * 2.2) * 360 * dt) % 360;
+      g.rot.setAttribute("transform", `rotate(${g.angle.toFixed(1)} ${g.f.x} ${g.f.y})`);
+    }
+    D.flowOffset = (D.flowOffset - D.flowSpeed * dt) % 1000;
+    for (const p of D.flows) p.style.strokeDashoffset = D.flowOffset;
+  }
+  requestAnimationFrame(animate);
+}
+requestAnimationFrame(animate);
+
+// ---------- manual ----------
+function manualValues() { return manualDraft || S.manual; }
+function renderManual() {
+  const vals = manualValues(), rows = $("m-rows");
+  if (rows.children.length !== Object.keys(vals).length) {
+    rows.innerHTML = Object.keys(vals).map(n => `<div class="row"><span>${n}</span><input type="range" min="5" max="100" data-fan="${n}"><span class="num" data-v="${n}"></span></div>`).join("");
+    rows.querySelectorAll("input").forEach(inp => inp.addEventListener("input", () => {
+      manualDraft = {...manualValues(), [inp.dataset.fan]: +inp.value}; renderManual();
+    }));
+  }
+  for (const [n, v] of Object.entries(vals)) {
+    const inp = rows.querySelector(`[data-fan="${n}"]`);
+    if (document.activeElement !== inp) inp.value = v;
+    rows.querySelector(`[data-v="${n}"]`).textContent = v + "%";
+  }
+  const all = Object.values(vals), same = all.every(v => v === all[0]);
+  if (document.activeElement !== $("m-all")) $("m-all").value = same ? all[0] : Math.round(all.reduce((a, b) => a + b, 0) / all.length);
+  $("m-all-v").textContent = same ? all[0] + "%" : "mixed";
+  $("m-apply").disabled = $("m-revert").disabled = !manualDraft;
+}
+$("m-all").addEventListener("input", (e) => {
+  const v = +e.target.value; manualDraft = Object.fromEntries(Object.keys(manualValues()).map(n => [n, v])); renderManual();
+});
+$("m-revert").onclick = () => { manualDraft = null; $("m-err").textContent = ""; renderManual(); };
+$("m-apply").onclick = async () => {
+  try { S = await api("/api/manual", {values: manualDraft}); manualDraft = null; $("m-err").textContent = ""; render(); }
+  catch (e) { $("m-err").textContent = e.message; }
+};
+
+// ---------- curve ----------
+const CW = 420, CH = 250, CL = 34, CR = 10, CT = 10, CB = 24, TLO = 20, THI = 100;
+const cx = (t) => CL + ((t - TLO) / (THI - TLO)) * (CW - CL - CR);
+const cy = (p) => CT + (1 - p / 100) * (CH - CT - CB);
+function curvePoints() { return curveDraft || S.curve.points; }
+
+function renderCurve() {
+  const pts = curvePoints(), svg = $("cchart");
+  svg.innerHTML = "";
+  for (let p = 0; p <= 100; p += 25) {
+    el("line", {x1: CL, x2: CW - CR, y1: cy(p), y2: cy(p), class: "grid-line"}, svg);
+    el("text", {x: CL - 6, y: cy(p) + 4, "text-anchor": "end"}, svg).textContent = p + "%";
+  }
+  for (let t = 20; t <= 100; t += 20) el("text", {x: cx(t), y: CH - 6, "text-anchor": "middle"}, svg).textContent = t + "°";
+  const panic = S.curve.panicTempC;
+  el("line", {x1: cx(panic), x2: cx(panic), y1: CT, y2: CH - CB, stroke: "var(--hot)", "stroke-dasharray": "4 4"}, svg);
+  const line = [`${cx(TLO)},${cy(pts[0].percent)}`, ...pts.map(p => `${cx(p.tempC)},${cy(p.percent)}`), `${cx(THI)},${cy(100)}`];
+  line.splice(line.length - 1, 0, `${cx(panic)},${cy(pts[3].percent)}`, `${cx(panic)},${cy(100)}`);
+  el("polygon", {points: `${cx(TLO)},${cy(0)} ${line.join(" ")} ${cx(THI)},${cy(0)}`, fill: "var(--accent-soft)", opacity: .6}, svg);
+  el("polyline", {points: line.join(" "), fill: "none", stroke: "var(--accent)", "stroke-width": 2.5, "stroke-linejoin": "round"}, svg);
+  if (S.mode === "curve" && S.cpuMax > 0) {
+    const live = S.effectiveTemp || S.cpuMax, pct = S.panic ? 100 : (S.targetPercent ?? 0);
+    el("line", {x1: cx(live), x2: cx(live), y1: CT, y2: CH - CB, stroke: "var(--muted)", "stroke-width": 1}, svg);
+    el("circle", {cx: cx(live), cy: cy(pct), r: 5, fill: tempColor(live)}, svg);
+    el("text", {x: cx(live) + 8, y: CT + 12}, svg).textContent = `${Math.round(live)}° → ${pct}%`;
+  }
+  pts.forEach((p, i) => {
+    const h = el("circle", {cx: cx(p.tempC), cy: cy(p.percent), r: 7, class: "handle"}, svg);
+    h.addEventListener("pointerdown", (ev) => startDrag(ev, i, h));
+  });
+  // numeric table
+  const tbl = $("c-pts");
+  if (!tbl.children.length) {
+    tbl.innerHTML = `<span class="h"></span><span class="h">Temp °C</span><span class="h">Fan %</span>` +
+      ["Idle", "Light", "Load", "Max"].map((l, i) => `<span>${l}</span><input type="number" data-i="${i}" data-k="tempC" min="20" max="100"><input type="number" data-i="${i}" data-k="percent" min="5" max="100">`).join("");
+    tbl.querySelectorAll("input").forEach(inp => inp.addEventListener("change", () => {
+      const d = curvePoints().map(p => ({...p})); d[+inp.dataset.i][inp.dataset.k] = +inp.value; curveDraft = d; renderCurve();
+    }));
+  }
+  tbl.querySelectorAll("input").forEach(inp => { if (document.activeElement !== inp) inp.value = pts[+inp.dataset.i][inp.dataset.k]; });
+  if (document.activeElement !== $("c-hyst")) $("c-hyst").value = hystDraft ?? S.curve.hysteresisC;
+  $("c-apply").disabled = $("c-revert").disabled = !(curveDraft || hystDraft != null);
+}
+
+let drag = null;
+function startDrag(ev, i, h) {
+  ev.preventDefault();
+  drag = {i, svg: $("cchart")};
+  h.classList.add("drag");
+  curveDraft = curvePoints().map(p => ({...p}));
+}
+window.addEventListener("pointermove", (ev) => {
+  if (!drag) return;
+  const pt = drag.svg.createSVGPoint(); pt.x = ev.clientX; pt.y = ev.clientY;
+  const p = pt.matrixTransform(drag.svg.getScreenCTM().inverse());
+  const d = curveDraft, i = drag.i;
+  const tMin = i ? d[i - 1].tempC + 1 : TLO, tMax = i < 3 ? d[i + 1].tempC - 1 : THI;
+  const pMin = i ? d[i - 1].percent : 5, pMax = i < 3 ? d[i + 1].percent : 100;
+  d[i].tempC = Math.round(Math.min(tMax, Math.max(tMin, TLO + ((p.x - CL) / (CW - CL - CR)) * (THI - TLO))));
+  d[i].percent = Math.round(Math.min(pMax, Math.max(pMin, (1 - (p.y - CT) / (CH - CT - CB)) * 100)));
+  renderCurve();
+});
+window.addEventListener("pointerup", () => { drag = null; });
+$("c-hyst").addEventListener("change", (e) => { hystDraft = +e.target.value; renderCurve(); });
+$("c-revert").onclick = () => { curveDraft = null; hystDraft = null; $("c-err").textContent = ""; renderCurve(); };
+$("c-quiet").onclick = () => { curveDraft = QUIET.map(p => ({...p})); renderCurve(); };
+$("c-apply").onclick = async () => {
+  try {
+    S = await api("/api/curve", {points: curvePoints(), hysteresisC: hystDraft ?? S.curve.hysteresisC});
+    curveDraft = null; hystDraft = null; $("c-err").textContent = ""; render();
+  } catch (e) { $("c-err").textContent = e.message; }
+};
+
+// ---------- modes ----------
+document.querySelectorAll("#modes button").forEach(b => b.onclick = async () => {
+  try { S = await api("/api/mode", {mode: b.dataset.mode}); render(); } catch (e) { alert(e.message); }
+});
+
+function renderLog() {
+  const box = $("log"), atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 8;
+  box.textContent = S.log.join("\n");
+  if (atBottom) box.scrollTop = box.scrollHeight;
+}
+
+function render() {
+  if (!S || !S.temps) return;
+  renderHeader(); renderTemps(); renderDiagram(); renderFans(); renderChassis(); renderGpu(); renderTempChart();
+  if (S.mode === "manual") renderManual();
+  if (S.mode === "curve") renderCurve();
+  renderLog();
+  updateZones();
+}
+
+// ---------- customizable layout (saved in this browser only) ----------
+const LAYOUT_KEY = "z840.dashboard.v1";
+const DEFAULT_LAYOUT = {
+  zones: {top: ["tiles"], left: ["tempchart", "fans", "chassis", "gpu"], right: ["control", "activity"], bottom: ["diagram"]},
+  off: [], tilesOff: [],
+};
+const EYE = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 8s2.4-4.5 6.5-4.5S14.5 8 14.5 8 12.1 12.5 8 12.5 1.5 8 1.5 8z" fill="none" stroke="currentColor" stroke-width="1.4"/><circle cx="8" cy="8" r="2" fill="currentColor"/></svg>';
+const EYE_OFF = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 8s2.4-4.5 6.5-4.5S14.5 8 14.5 8 12.1 12.5 8 12.5 1.5 8 1.5 8z" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M2.5 13.5l11-11" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>';
+let L = JSON.parse(JSON.stringify(DEFAULT_LAYOUT)), editing = false, diagramOn = true, wdrag = null, trayKey = null;
+const widgets = () => [...document.querySelectorAll(".widget")];
+const widgetEl = (name) => document.querySelector(`.widget[data-w="${name}"]`);
+const zoneEl = (name) => document.querySelector(`.zone[data-zone="${name}"]`);
+
+function loadLayout() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(LAYOUT_KEY) || "null");
+    if (saved && typeof saved.zones === "object")
+      return {zones: saved.zones, off: Array.isArray(saved.off) ? saved.off : [], tilesOff: Array.isArray(saved.tilesOff) ? saved.tilesOff : []};
+  } catch (e) {}
+  return JSON.parse(JSON.stringify(DEFAULT_LAYOUT));
+}
+
+function saveLayout() {
+  L.zones = {};
+  document.querySelectorAll(".zone").forEach(z => {
+    L.zones[z.dataset.zone] = [...z.children].filter(c => c.classList.contains("widget")).map(w => w.dataset.w);
+  });
+  L.off = widgets().filter(w => w.classList.contains("off")).map(w => w.dataset.w);
+  try { localStorage.setItem(LAYOUT_KEY, JSON.stringify(L)); } catch (e) {}
+}
+
+function applyLayout(state) {
+  L = state;
+  const placed = new Set();
+  for (const [z, names] of Object.entries(state.zones || {})) {
+    const ze = zoneEl(z);
+    if (!ze || !Array.isArray(names)) continue;
+    for (const n of names) {
+      const w = widgetEl(n);
+      if (w && !placed.has(n)) { ze.appendChild(w); placed.add(n); }
+    }
+  }
+  // cards missing from a saved layout (e.g. added in a newer version) go to their default place
+  for (const [z, names] of Object.entries(DEFAULT_LAYOUT.zones))
+    for (const n of names) if (!placed.has(n)) { zoneEl(z).appendChild(widgetEl(n)); placed.add(n); }
+  widgets().forEach(w => w.classList.toggle("off", L.off.includes(w.dataset.w)));
+  updateZones();
+}
+
+// hide empty zones; use one full-width column when the other column has nothing to show
+function updateZones() {
+  const live = (z) => [...z.children].some(c => c.classList.contains("widget") &&
+    !c.matches(".off, .absent, .lifted") && !(c.classList.contains("vacant") && !editing));
+  document.querySelectorAll(".zone").forEach(z => z.classList.toggle("empty-z", !live(z)));
+  $("main").classList.toggle("one", !editing && (!live(zoneEl("left")) || !live(zoneEl("right"))));
+  const wasOn = diagramOn;
+  diagramOn = !widgetEl("diagram").classList.contains("off");
+  if (diagramOn && !wasOn && S) renderDiagram();   // tags need a visible SVG to measure text
+  renderTray();
+}
+
+function renderTray() {
+  const off = widgets().filter(w => w.classList.contains("off"));
+  const key = off.map(w => w.dataset.w).join(",");
+  if (key === trayKey) return;   // rebuilding every poll would swallow clicks
+  trayKey = key;
+  const tray = $("tray");
+  tray.innerHTML = "";
+  for (const w of off) {
+    const b = document.createElement("button");
+    b.className = "chip"; b.type = "button";
+    b.textContent = "+ " + w.dataset.title;
+    b.title = "Show this card again";
+    b.onclick = () => { w.classList.remove("off"); saveLayout(); updateZones(); if (S) render(); };
+    tray.appendChild(b);
+  }
+}
+
+function toggleTile(name) {
+  const i = L.tilesOff.indexOf(name);
+  if (i >= 0) L.tilesOff.splice(i, 1); else L.tilesOff.push(name);
+  saveLayout();
+  if (S) { renderTemps(); updateZones(); }
+}
+
+function decorateWidgets() {
+  for (const w of widgets()) {
+    const bar = document.createElement("div");
+    bar.className = "wbar";
+    bar.title = "Drag to move";
+    bar.innerHTML = '<span class="grip" aria-hidden="true">⋮⋮</span><span class="wtitle"></span><button class="btn" type="button">Hide</button>';
+    bar.querySelector(".wtitle").textContent = w.dataset.title;
+    bar.querySelector("button").onclick = () => { w.classList.add("off"); saveLayout(); updateZones(); };
+    bar.addEventListener("pointerdown", (e) => { if (!e.target.closest("button")) startDrag(e, w); });
+    w.prepend(bar);
+  }
+}
+
+function setEditing(on) {
+  editing = on;
+  document.body.classList.toggle("editing", on);
+  $("editbar").classList.toggle("hidden", !on);
+  $("edit-toggle").setAttribute("aria-pressed", String(on));
+  updateZones();
+  if (S) render();
+}
+
+// drag with pointer events (mouse, pen and touch); a small ghost follows the pointer, a placeholder marks the drop spot
+function startDrag(e, w) {
+  if (wdrag || (e.pointerType === "mouse" && e.button !== 0)) return;
+  e.preventDefault();
+  const ph = document.createElement("div");
+  ph.className = "wph";
+  ph.textContent = w.dataset.title;
+  w.before(ph);
+  w.classList.add("lifted");
+  const ghost = document.createElement("div");
+  ghost.className = "wghost";
+  ghost.textContent = "⋮⋮  " + w.dataset.title;
+  document.body.appendChild(ghost);
+  document.body.classList.add("dragging-w");
+  wdrag = {w, ph, ghost, x: e.clientX, y: e.clientY, raf: 0};
+  moveDrag(e);
+  window.addEventListener("pointermove", moveDrag);
+  window.addEventListener("pointerup", endDrag);
+  window.addEventListener("pointercancel", endDrag);
+  wdrag.raf = requestAnimationFrame(autoScroll);
+}
+
+function moveDrag(e) {
+  if (!wdrag) return;
+  wdrag.x = e.clientX; wdrag.y = e.clientY;
+  wdrag.ghost.style.transform = `translate(${e.clientX + 14}px, ${e.clientY + 10}px)`;
+  placeHolder();
+}
+
+function placeHolder() {
+  const {x, y, ph} = wdrag;
+  let best = null, bestD = Infinity;
+  for (const z of document.querySelectorAll(".zone")) {
+    const r = z.getBoundingClientRect();
+    if (!r.width) continue;
+    const dx = Math.max(r.left - x, 0, x - r.right), dy = Math.max(r.top - y, 0, y - r.bottom);
+    if (dx * dx + dy * dy < bestD) { bestD = dx * dx + dy * dy; best = z; }
+  }
+  if (!best) return;
+  const kids = [...best.children].filter(c => c.classList.contains("widget") && c.offsetParent !== null);
+  const before = kids.find(c => { const r = c.getBoundingClientRect(); return y < r.top + r.height / 2; }) || null;
+  if (ph.parentNode !== best || ph.nextElementSibling !== before) best.insertBefore(ph, before);
+}
+
+function autoScroll() {
+  if (!wdrag) return;
+  const edge = 70, y = wdrag.y, h = innerHeight;
+  const v = y < edge ? -(edge - y) / 3 : y > h - edge ? (y - (h - edge)) / 3 : 0;
+  if (v) { scrollBy(0, v); placeHolder(); }
+  wdrag.raf = requestAnimationFrame(autoScroll);
+}
+
+function endDrag() {
+  if (!wdrag) return;
+  const {w, ph, ghost, raf} = wdrag;
+  wdrag = null;
+  cancelAnimationFrame(raf);
+  ph.replaceWith(w);
+  w.classList.remove("lifted");
+  ghost.remove();
+  document.body.classList.remove("dragging-w");
+  window.removeEventListener("pointermove", moveDrag);
+  window.removeEventListener("pointerup", endDrag);
+  window.removeEventListener("pointercancel", endDrag);
+  saveLayout();
+  updateZones();
+  if (S) render();
+}
+
+$("edit-toggle").onclick = () => setEditing(!editing);
+$("edit-done").onclick = () => setEditing(false);
+$("edit-reset").onclick = () => {
+  try { localStorage.removeItem(LAYOUT_KEY); } catch (e) {}
+  applyLayout(JSON.parse(JSON.stringify(DEFAULT_LAYOUT)));
+  if (S) render();
+};
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && editing && !wdrag) setEditing(false); });
+decorateWidgets();
+applyLayout(loadLayout());
+
+async function poll() {
+  try {
+    S = await api("/api/status");
+    if (S.temps) {
+      hist.push({temps: tempsView().map(t => t.c)}); if (hist.length > HIST) hist.shift();
+      for (const f of [...S.fans, ...(S.chassisFans || [])]) { const h = (fanHist[f.name] ||= []); h.push(f.rpm || 0); if (h.length > HIST) h.shift(); }
+    }
+    $("conn").className = "dot ok";
+    if (!drag) render();
+  } catch (e) {
+    $("conn").className = "dot bad"; $("state").textContent = "Disconnected";
+  }
+  setTimeout(poll, 1000);
+}
+poll();
+</script>
+</body>
+</html>

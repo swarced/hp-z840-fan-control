@@ -1,0 +1,48 @@
+{
+  "_comment": "Z840 (board 2129) register map, from probe + identify runs on 2026-12-02; fan names cross-checked against the BIOS WMI sensor labels. Offsets are hex strings. maxByte 0x80 measured: 0x80, 0xC0 and 0xFF all give the same full speed (~3,000-3,400 rpm), so 100% = full speed. Speed vs byte: 0x10 ~600-800 rpm, 0x2B ~1,300, 0x40 ~1,900-2,000, 0x80 full.",
+  "base": "0x800",
+  "writesEnabled": true,
+
+  "_coupling_note": "NOT the Z440 mask. On the Z840, page 1 0xA0-0xAB holds a 16-bit table (01 00 0A 00 14 00 20 00 40 00 80 00); writing 0x03 to 0xA9 would corrupt it. No coupling register is known yet.",
+  "coupling": { "page": 1, "offset": null, "biosValue": "0x03", "unlinkedValue": "0x00" },
+
+  "temperatures": [
+    { "name": "CPU0",      "page": 0, "offset": "0x50", "useForCurve": true,  "_note": "46 -> 68 C under load" },
+    { "name": "CPU1",      "page": 0, "offset": "0x51", "useForCurve": true,  "_note": "42 -> 67 C under load" },
+    { "name": "Temp52",    "page": 0, "offset": "0x52", "useForCurve": false, "_note": "47 -> 56 C, follows load slowly (memory/VRM?)" },
+    { "name": "Temp53",    "page": 0, "offset": "0x53", "useForCurve": false, "_note": "43 -> 53 C, follows load slowly (memory/VRM?)" },
+    { "name": "Ambient",   "page": 0, "offset": "0x54", "useForCurve": false, "_note": "steady 23-24 C, same offset as Z440" }
+  ],
+
+  "pwmCandidatePage": 1,
+  "pwmCandidates": ["0x98", "0x99", "0x9A", "0x9B", "0x9C", "0x9D"],
+
+  "channels": [
+    { "name": "CPU0",  "wmiLabel": "CPU0 Fan",    "pwmPage": 1, "pwmOffset": "0x98", "rpmOffset": "0x72", "minByte": "0x0D", "maxByte": "0x80", "_note": "identify: +1315 rpm at 0x40; BIOS idle 0x10 / ~608 rpm" },
+    { "name": "CPU1",  "wmiLabel": "CPU1 Fan",    "pwmPage": 1, "pwmOffset": "0x99", "rpmOffset": "0x70", "minByte": "0x0D", "maxByte": "0x80", "_note": "identify: +1314 rpm at 0x40; BIOS idle 0x10 / ~603 rpm" },
+    { "name": "Mem1",  "wmiLabel": "Memory Fan0", "pwmPage": 1, "pwmOffset": "0x9A", "rpmOffset": "0x64", "minByte": "0x0D", "maxByte": "0x80", "_note": "identify: +1234 rpm at 0x40; BIOS idle 0x10 / ~711 rpm" },
+    { "name": "Mem2",  "wmiLabel": "Memory Fan1", "pwmPage": 1, "pwmOffset": "0x9B", "rpmOffset": "0x66", "minByte": "0x0D", "maxByte": "0x80", "_note": "identify: +1167 rpm at 0x40; BIOS idle 0x11 / ~767 rpm" },
+    { "name": "Mem3",  "wmiLabel": "Memory Fan2", "pwmPage": 1, "pwmOffset": "0x9C", "rpmOffset": "0x68", "minByte": "0x0D", "maxByte": "0x80", "_note": "identify: +1209 rpm at 0x40; BIOS idle 0x11 / ~732 rpm; BIOS WMI calls it Memory Fan2 (confirmed with Locate)" },
+    { "name": "Mem4",  "wmiLabel": "Memory Fan3", "pwmPage": 1, "pwmOffset": "0x9D", "rpmOffset": "0x6A", "minByte": "0x0D", "maxByte": "0x80", "_note": "identify: +1127 rpm at 0x40; BIOS idle 0x11 / ~802 rpm; BIOS WMI calls it Memory Fan3 (confirmed with Locate)" }
+  ],
+
+  "_chassis_note": "Read-only. These fans are not on the NPCD379H (no matching tach on any page, and none of the six PWM registers moves them); the BIOS controls them. Their rpm comes from the hp_wmi_sensors driver (HP BIOS WMI sensors).",
+  "chassisFans": [
+    { "name": "Rear1",  "wmiLabel": "Rear Chassis Fan0" },
+    { "name": "Rear2",  "wmiLabel": "Rear Chassis Fan1" },
+    { "name": "Front1", "wmiLabel": "Front Chassis Fan0" },
+    { "name": "Front2", "wmiLabel": "Front Chassis Fan1" }
+  ],
+
+  "curve": {
+    "hysteresisC": 2.0,
+    "panicTempC": 90,
+    "pollSeconds": 2,
+    "points": [
+      { "label": "Idle",  "tempC": 52, "percent": 5 },
+      { "label": "Light", "tempC": 62, "percent": 20 },
+      { "label": "Load",  "tempC": 72, "percent": 50 },
+      { "label": "Max",   "tempC": 82, "percent": 100 }
+    ]
+  }
+}

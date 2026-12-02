@@ -1,0 +1,12 @@
+# Personal register dumps and identify results (contain machine-specific data)
+probe-output/
+# Old, untested Windows scripts kept locally only
+_archive/
+# Windows driver DLL from the original Z440 project (not needed on Linux, not ours to redistribute)
+inpoutx64.dll
+
+__pycache__/
+*.pyc
+*.bak
+bios-snapshot.json
+profile.json

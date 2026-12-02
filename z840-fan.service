@@ -1,0 +1,17 @@
+[Unit]
+Description=HP Z840 fan control + web dashboard (NPCD379H)
+After=multi-user.target
+# If the curve keeps failing, stop retrying and leave the BIOS in control.
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -I /opt/z840-fan/z840_fan.py --map /opt/z840-fan/z840-map.json serve --port 8840
+# Runs after every stop, including a crash or kill -9: hand the fans back to the BIOS.
+ExecStopPost=/usr/bin/python3 -I /opt/z840-fan/z840_fan.py --map /opt/z840-fan/z840-map.json restore
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
